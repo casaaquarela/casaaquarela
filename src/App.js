@@ -984,9 +984,14 @@ function AgendaView({reservas,setReservas,users,userProfile,config,isManager}){
         }
         return true;
       }).map(g=>{
-        const profUser=users.find(u=>u.uid===g.userId);
+        const profUser=users.find(u=>u.uid===g.userId||u.id===g.userId);
         const descPadrão=Number(profUser?.desconto||0);
-        return descPadrão>0?cleanObj({...g,valor:+(g.valor*(1-descPadrão/100)).toFixed(2),valorOriginal:g.valor,desconto:descPadrão,tipoDesconto:"pct",justificativaDesconto:`Desconto padrão ${descPadrão}%`}):cleanObj(g);
+        // Para desconto 100%, valor fica 0 — usamos Object.fromEntries para não filtrar valor:0
+        if(descPadrão>0){
+          const novoValor=+(g.valor*(1-descPadrão/100)).toFixed(2);
+          return Object.fromEntries(Object.entries({...g,valor:novoValor,valorOriginal:g.valor,desconto:descPadrão,tipoDesconto:"pct",justificativaDesconto:`Desconto padrão ${descPadrão}%`}).filter(([,v])=>v!==undefined));
+        }
+        return cleanObj(g);
       });
 
       if(geradasValidas.length===0){
@@ -1805,24 +1810,48 @@ ${linhas}
 
 
 
-function ProfissionaisView({users,setUsers}){
+function ProfissionaisView({users,setUsers,reservas,setReservas}){
   const[modal,setModal]=useState(false);
   const[editando,setEditando]=useState(null);
   const[form,setForm]=useState({nome:"",email:"",senha:"",role:"professional",color:"#4A7C4E"});
   const[erro,setErro]=useState("");
   const[saving,setSaving]=useState(false);
+  const[modalDescPadrão,setModalDescPadrão]=useState(null); // {u, count} para confirmação retroativa
+  const[aplicando,setAplicando]=useState(false);
+  const[modalDuplic,setModalDuplic]=useState(null); // {manter, remover} para merge de duplicados
+  const[merging,setMerging]=useState(false);
 
   const abrirNovo=()=>{setEditando(null);setForm({nome:"",email:"",senha:"",role:"professional",color:"#4A7C4E",desconto:""});setErro("");setModal(true);};
   const abrirEditar=(u)=>{setEditando(u);setForm({nome:u.nome||"",email:u.email||"",senha:"",role:u.role||"professional",color:u.color||"#4A7C4E",desconto:u.desconto!=null?String(u.desconto):""});setErro("");setModal(true);};
+
+  // Detecta pares de duplicados (mesmo nome, UIDs diferentes)
+  const profissionais=users.filter(u=>u.role==="professional"||u.role==="manager");
+  const duplicados=[];
+  const nomesVistos={};
+  for(const u of profissionais){
+    const nKey=(u.nome||"").trim().toLowerCase();
+    if(nomesVistos[nKey])duplicados.push({a:nomesVistos[nKey],b:u});
+    else nomesVistos[nKey]=u;
+  }
 
   const salvar=async()=>{
     setErro("");setSaving(true);
     try{
       if(editando){
-        const atualizado=cleanObj({...editando,nome:form.nome,role:form.role,color:form.color,desconto:form.desconto!==""?Number(form.desconto):0});
-        await setDoc(doc(db,"users",editando.uid),atualizado);
-        setUsers(prev=>prev.map(u=>u.uid===editando.uid?atualizado:u));
+        // Usa editando.uid como docId principal; fallback para editando.id (campo injetado pelo fetchCollection)
+        const docId=editando.uid||editando.id;
+        const atualizado={...editando,nome:form.nome,role:form.role,color:form.color,desconto:form.desconto!==""?Number(form.desconto):0};
+        // cleanObj preserva valor 0 (desconto), então não filtramos 0
+        const limpo=Object.fromEntries(Object.entries(atualizado).filter(([,v])=>v!==undefined));
+        await setDoc(doc(db,"users",docId),limpo);
+        setUsers(prev=>prev.map(u=>(u.uid===docId||u.id===docId)?limpo:u));
         setModal(false);
+        // Se tem desconto padrão configurado, oferece aplicar retroativamente
+        const desc=Number(form.desconto||0);
+        if(desc>0){
+          const resDoProf=reservas.filter(r=>r.userId===docId&&!r.pago);
+          if(resDoProf.length>0)setModalDescPadrão({u:limpo,count:resDoProf.length,docId});
+        }
       } else {
         const cred=await createUserWithEmailAndPassword(auth,form.email,form.senha);
         const novoUser={uid:cred.user.uid,email:form.email,nome:form.nome,role:form.role,color:form.color||"#4A7C4E",desconto:form.desconto?Number(form.desconto):0,criadoEm:new Date().toISOString()};
@@ -1838,7 +1867,51 @@ function ProfissionaisView({users,setUsers}){
     setSaving(false);
   };
 
-  const profissionais=users.filter(u=>u.role==="professional");
+  // Aplica desconto padrão retroativamente em reservas não pagas
+  const aplicarDescontoRetro=async()=>{
+    if(!modalDescPadrão)return;
+    setAplicando(true);
+    const{u,docId}=modalDescPadrão;
+    const desc=Number(u.desconto||0);
+    const resDoProf=reservas.filter(r=>r.userId===docId&&!r.pago);
+    for(const r of resDoProf){
+      const valorOrig=Number(r.valorOriginal||r.valor||0);
+      const novoValor=+(valorOrig*(1-desc/100)).toFixed(2);
+      const atualizado=Object.fromEntries(Object.entries({...r,valor:novoValor,valorOriginal:valorOrig,desconto:desc,tipoDesconto:"pct",justificativaDesconto:`Desconto padrão ${desc}%`}).filter(([,v])=>v!==undefined));
+      await setDoc(doc(db,"reservas",r.id),atualizado);
+    }
+    setReservas(prev=>prev.map(r=>{
+      if(r.userId!==docId||r.pago)return r;
+      const valorOrig=Number(r.valorOriginal||r.valor||0);
+      const novoValor=+(valorOrig*(1-desc/100)).toFixed(2);
+      return Object.fromEntries(Object.entries({...r,valor:novoValor,valorOriginal:valorOrig,desconto:desc,tipoDesconto:"pct",justificativaDesconto:`Desconto padrão ${desc}%`}).filter(([,v])=>v!==undefined));
+    }));
+    setAplicando(false);
+    setModalDescPadrão(null);
+    alert(`Desconto de ${desc}% aplicado em ${resDoProf.length} reserva(s) não pagas.`);
+  };
+
+  // Merge de duplicados: migra reservas do UID removido para o UID mantido e deleta o documento extra
+  const confirmarMerge=async()=>{
+    if(!modalDuplic)return;
+    setMerging(true);
+    const{manter,remover}=modalDuplic;
+    const uidManter=manter.uid||manter.id;
+    const uidRemover=remover.uid||remover.id;
+    // Atualiza reservas do UID removido para apontar para o UID mantido
+    const resDoRemovido=reservas.filter(r=>r.userId===uidRemover);
+    for(const r of resDoRemovido){
+      const atualizado=Object.fromEntries(Object.entries({...r,userId:uidManter,userName:manter.nome,userColor:manter.color||"#4A7C4E"}).filter(([,v])=>v!==undefined));
+      await setDoc(doc(db,"reservas",r.id),atualizado);
+    }
+    setReservas(prev=>prev.map(r=>r.userId===uidRemover?{...r,userId:uidManter,userName:manter.nome,userColor:manter.color||"#4A7C4E"}:r));
+    // Deleta o documento de usuário duplicado
+    await deleteDoc(doc(db,"users",uidRemover));
+    setUsers(prev=>prev.filter(u=>(u.uid||u.id)!==uidRemover));
+    setMerging(false);
+    setModalDuplic(null);
+    alert(`Pronto! ${resDoRemovido.length} reserva(s) migrada(s). Perfil duplicado removido.`);
+  };
 
   return(
     <div>
@@ -1846,17 +1919,34 @@ function ProfissionaisView({users,setUsers}){
         <h2 style={{margin:0,color:C.text,fontSize:22,fontWeight:800}}>Profissionais</h2>
         <Btn onClick={abrirNovo}>+ Cadastrar</Btn>
       </div>
+
+      {/* Alerta de duplicados */}
+      {duplicados.map(({a,b},i)=>(
+        <div key={i} style={{background:C.dangerLight,border:`1px solid ${C.danger}44`,borderRadius:10,padding:"12px 16px",marginBottom:14,display:"flex",justifyContent:"space-between",alignItems:"center",flexWrap:"wrap",gap:10}}>
+          <div>
+            <div style={{fontWeight:700,color:C.danger,fontSize:13}}>⚠️ Perfil duplicado detectado: <strong>{a.nome}</strong></div>
+            <div style={{fontSize:12,color:C.textMid,marginTop:2}}>ID 1: {a.uid||a.id} &nbsp;·&nbsp; ID 2: {b.uid||b.id}</div>
+          </div>
+          <Btn small onClick={()=>setModalDuplic({manter:a,remover:b})}>🔗 Resolver duplicata</Btn>
+        </div>
+      ))}
+
       <div style={{display:"flex",flexDirection:"column",gap:10}}>
-        {profissionais.map(u=>(<Card key={u.id} style={{display:"flex",alignItems:"center",gap:14}}>
+        {profissionais.filter(u=>!duplicados.some(d=>d.b.uid===u.uid&&d.b.id===u.id)).map(u=>(<Card key={u.uid||u.id} style={{display:"flex",alignItems:"center",gap:14}}>
           <div style={{width:40,height:40,borderRadius:"50%",background:u.color||C.accent,display:"flex",alignItems:"center",justifyContent:"center",fontWeight:700,color:"#fff",fontSize:16,flexShrink:0}}>
             {u.nome?.charAt(0)?.toUpperCase()||"?"}
           </div>
           <div style={{flex:1}}>
             <div style={{fontSize:15,fontWeight:700,color:C.text}}>{u.nome}</div>
             <div style={{fontSize:12,color:C.muted}}>{u.email}</div>
-            <span style={{background:u.role==="manager"?C.warningLight:C.accentLight,color:u.role==="manager"?C.warning:C.accent,padding:"1px 6px",borderRadius:4,fontSize:11,fontWeight:600}}>
-              {u.role==="manager"?"Gestor":"Profissional"}
-            </span>
+            <div style={{display:"flex",gap:6,flexWrap:"wrap",marginTop:3}}>
+              <span style={{background:u.role==="manager"?C.warningLight:C.accentLight,color:u.role==="manager"?C.warning:C.accent,padding:"1px 6px",borderRadius:4,fontSize:11,fontWeight:600}}>
+                {u.role==="manager"?"Gestor":"Profissional"}
+              </span>
+              {Number(u.desconto||0)>0&&<span style={{background:C.mostardaLight,color:C.mostarda,padding:"1px 6px",borderRadius:4,fontSize:11,fontWeight:600}}>
+                {u.desconto}% desc. padrão
+              </span>}
+            </div>
           </div>
           <div style={{display:"flex",alignItems:"center",gap:8}}>
             <div style={{width:20,height:20,borderRadius:"50%",background:u.color||C.accent,border:`2px solid ${C.border}`}}/>
@@ -1865,6 +1955,8 @@ function ProfissionaisView({users,setUsers}){
         </Card>))}
         {profissionais.length===0&&<Card><p style={{color:C.muted,margin:0}}>Nenhum profissional cadastrado ainda.</p></Card>}
       </div>
+
+      {/* Modal editar/criar */}
       {modal&&(
         <Modal title={editando?"Editar Profissional":"Novo Profissional"} onClose={()=>setModal(false)}>
           {editando&&<div style={{background:C.accentLight,border:`1px solid ${C.accent}33`,borderRadius:8,padding:"8px 12px",fontSize:13,color:C.textMid,marginBottom:14}}>
@@ -1874,7 +1966,7 @@ function ProfissionaisView({users,setUsers}){
           {!editando&&<Field label="E-mail *" type="email" value={form.email} onChange={v=>setForm(f=>({...f,email:v}))} placeholder="nome@email.com"/>}
           {!editando&&<Field label="Senha inicial *" type="password" value={form.senha} onChange={v=>setForm(f=>({...f,senha:v}))} placeholder="Mínimo 6 caracteres" helper="O profissional usará esta senha para entrar"/>}
           <Field label="Tipo de acesso" value={form.role} onChange={v=>setForm(f=>({...f,role:v}))} options={[{value:"professional",label:"Profissional"},{value:"manager",label:"Gestor"}]}/>
-          <Field label="Desconto padrão (%)" type="number" value={form.desconto||""} onChange={v=>setForm(f=>({...f,desconto:v}))} placeholder="Ex: 10 (opcional)" helper="Aplicado automaticamente em todas as reservas deste profissional"/>
+          <Field label="Desconto padrão (%)" type="number" value={form.desconto||""} onChange={v=>setForm(f=>({...f,desconto:v}))} placeholder="Ex: 100 para isenção total" helper="Aplicado automaticamente ao criar reservas. Use 100 para isenção total."/>
           <div style={{marginBottom:14}}>
             <label style={{display:"block",fontSize:12,color:C.textMid,marginBottom:5,fontWeight:600}}>Cor na agenda</label>
             <div style={{display:"flex",gap:10,alignItems:"center"}}>
@@ -1889,6 +1981,53 @@ function ProfissionaisView({users,setUsers}){
             <Btn onClick={salvar} disabled={saving}>{saving?"Salvando...":(editando?"Salvar":"Cadastrar")}</Btn>
           </div>
         </Modal>
+      )}
+
+      {/* Modal aplicar desconto retroativo */}
+      {modalDescPadrão&&(
+        <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.45)",zIndex:9999,display:"flex",alignItems:"center",justifyContent:"center",padding:16}}>
+          <div style={{background:C.white,borderRadius:16,padding:28,maxWidth:420,width:"100%",boxShadow:"0 8px 32px rgba(0,0,0,0.18)"}}>
+            <div style={{fontWeight:800,fontSize:16,color:C.text,marginBottom:10}}>Aplicar desconto retroativamente?</div>
+            <p style={{fontSize:13,color:C.textMid,marginBottom:16}}>
+              <strong>{modalDescPadrão.u.nome}</strong> tem desconto padrão de <strong>{modalDescPadrão.u.desconto}%</strong>.<br/>
+              Existem <strong>{modalDescPadrão.count} reserva(s) não pagas</strong> sem esse desconto aplicado.<br/>
+              Deseja aplicar agora em todas as reservas pendentes?
+            </p>
+            <div style={{display:"flex",gap:10}}>
+              <Btn variant="secondary" onClick={()=>setModalDescPadrão(null)}>Não, só nas novas</Btn>
+              <Btn onClick={aplicarDescontoRetro} disabled={aplicando} style={{flex:1}}>{aplicando?"Aplicando...":"Sim, aplicar em todas"}</Btn>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal merge de duplicados */}
+      {modalDuplic&&(
+        <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.45)",zIndex:9999,display:"flex",alignItems:"center",justifyContent:"center",padding:16}}>
+          <div style={{background:C.white,borderRadius:16,padding:28,maxWidth:460,width:"100%",boxShadow:"0 8px 32px rgba(0,0,0,0.18)"}}>
+            <div style={{fontWeight:800,fontSize:16,color:C.danger,marginBottom:10}}>🔗 Resolver perfil duplicado</div>
+            <p style={{fontSize:13,color:C.textMid,marginBottom:14}}>
+              Dois perfis com o mesmo nome foram encontrados. O sistema vai manter um e migrar todas as reservas do outro para ele, depois excluir o perfil duplicado.
+            </p>
+            <div style={{background:C.accentLight,borderRadius:10,padding:"12px 14px",marginBottom:12}}>
+              <div style={{fontWeight:700,fontSize:13,color:C.accent,marginBottom:4}}>✅ Perfil a MANTER:</div>
+              <div style={{fontSize:13,color:C.text}}><strong>{modalDuplic.manter.nome}</strong></div>
+              <div style={{fontSize:12,color:C.muted}}>ID: {modalDuplic.manter.uid||modalDuplic.manter.id} · {modalDuplic.manter.email}</div>
+              <div style={{fontSize:12,color:C.muted}}>Reservas: {reservas.filter(r=>r.userId===(modalDuplic.manter.uid||modalDuplic.manter.id)).length}</div>
+            </div>
+            <div style={{background:C.dangerLight,borderRadius:10,padding:"12px 14px",marginBottom:16}}>
+              <div style={{fontWeight:700,fontSize:13,color:C.danger,marginBottom:4}}>🗑️ Perfil a REMOVER:</div>
+              <div style={{fontSize:13,color:C.text}}><strong>{modalDuplic.remover.nome}</strong></div>
+              <div style={{fontSize:12,color:C.muted}}>ID: {modalDuplic.remover.uid||modalDuplic.remover.id} · {modalDuplic.remover.email}</div>
+              <div style={{fontSize:12,color:C.muted}}>Reservas que serão migradas: {reservas.filter(r=>r.userId===(modalDuplic.remover.uid||modalDuplic.remover.id)).length}</div>
+            </div>
+            <div style={{fontSize:12,color:C.warning,marginBottom:14}}>⚠️ Deseja inverter? Feche e clique em "Resolver duplicata" novamente — o sistema sempre mantém o primeiro cadastro encontrado. Se precisar inverter, edite o perfil antes.</div>
+            <div style={{display:"flex",gap:10}}>
+              <Btn variant="secondary" onClick={()=>setModalDuplic(null)}>Cancelar</Btn>
+              <Btn onClick={confirmarMerge} disabled={merging} style={{flex:1,background:C.danger,border:"none"}}>{merging?"Mesclando...":"Confirmar e mesclar"}</Btn>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
@@ -2486,7 +2625,7 @@ export default function App(){
         {view==="pendencias"&&!isManager&&<PendenciasView userProfile={userProfile} reservas={reservas} lancamentos={lancamentos} config={config}/>}
         {view==="financeiro"&&isManager&&<FinanceiroView reservas={reservas} lancamentos={lancamentos} despesas={despesas} setDespesas={setDespesas} lancamentosAll={lancamentos} setLancamentos={setLancamentos} config={config}/>}
         {view==="historico"&&isManager&&<HistoricoView historico={historico} users={users} reservas={reservas}/>}
-        {view==="profissionais"&&isManager&&<ProfissionaisView users={users} setUsers={setUsers}/>}
+        {view==="profissionais"&&isManager&&<ProfissionaisView users={users} setUsers={setUsers} reservas={reservas} setReservas={setReservas}/>}
         {view==="configuracoes"&&isManager&&<ConfigView config={config} setConfig={setConfig}/>}
       </div>
     </div>
