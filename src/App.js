@@ -1934,7 +1934,7 @@ function ProfissionaisView({users,setUsers,reservas,setReservas}){
       ))}
 
       <div style={{display:"flex",flexDirection:"column",gap:10}}>
-        {profissionais.map(u=>(<Card key={u.uid||u.id} style={{display:"flex",alignItems:"center",gap:14}}>
+        {[...profissionais].sort((a,b)=>(a.nome||a.email||"").localeCompare(b.nome||b.email||"","pt-BR")).map(u=>(<Card key={u.uid||u.id} style={{display:"flex",alignItems:"center",gap:14}}>
           <div style={{width:40,height:40,borderRadius:"50%",background:u.color||C.accent,display:"flex",alignItems:"center",justifyContent:"center",fontWeight:700,color:"#fff",fontSize:16,flexShrink:0}}>
             {u.nome?.charAt(0)?.toUpperCase()||"?"}
           </div>
