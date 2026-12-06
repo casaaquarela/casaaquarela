@@ -1824,12 +1824,13 @@ function ProfissionaisView({users,setUsers,reservas,setReservas}){
   const abrirNovo=()=>{setEditando(null);setForm({nome:"",email:"",senha:"",role:"professional",color:"#4A7C4E",desconto:""});setErro("");setModal(true);};
   const abrirEditar=(u)=>{setEditando(u);setForm({nome:u.nome||"",email:u.email||"",senha:"",role:u.role||"professional",color:u.color||"#4A7C4E",desconto:u.desconto!=null?String(u.desconto):""});setErro("");setModal(true);};
 
-  // Detecta pares de duplicados (mesmo nome, UIDs diferentes)
+  // Detecta pares de duplicados (mesmo nome, UIDs diferentes) — normaliza acentos para pegar variações como Gonçalves/Goncalves
+  const normNome=n=>(n||"").trim().toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,"");
   const profissionais=users.filter(u=>u.role==="professional"||u.role==="manager");
   const duplicados=[];
   const nomesVistos={};
   for(const u of profissionais){
-    const nKey=(u.nome||"").trim().toLowerCase();
+    const nKey=normNome(u.nome);
     if(nomesVistos[nKey])duplicados.push({a:nomesVistos[nKey],b:u});
     else nomesVistos[nKey]=u;
   }
@@ -1932,7 +1933,7 @@ function ProfissionaisView({users,setUsers,reservas,setReservas}){
       ))}
 
       <div style={{display:"flex",flexDirection:"column",gap:10}}>
-        {profissionais.filter(u=>!duplicados.some(d=>d.b.uid===u.uid&&d.b.id===u.id)).map(u=>(<Card key={u.uid||u.id} style={{display:"flex",alignItems:"center",gap:14}}>
+        {profissionais.map(u=>(<Card key={u.uid||u.id} style={{display:"flex",alignItems:"center",gap:14}}>
           <div style={{width:40,height:40,borderRadius:"50%",background:u.color||C.accent,display:"flex",alignItems:"center",justifyContent:"center",fontWeight:700,color:"#fff",fontSize:16,flexShrink:0}}>
             {u.nome?.charAt(0)?.toUpperCase()||"?"}
           </div>
@@ -1948,9 +1949,13 @@ function ProfissionaisView({users,setUsers,reservas,setReservas}){
               </span>}
             </div>
           </div>
-          <div style={{display:"flex",alignItems:"center",gap:8}}>
+          <div style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap",justifyContent:"flex-end"}}>
             <div style={{width:20,height:20,borderRadius:"50%",background:u.color||C.accent,border:`2px solid ${C.border}`}}/>
             <Btn variant="secondary" small onClick={()=>abrirEditar(u)}>✏️ Editar</Btn>
+            {/* Botão de merge manual: aparece quando existe outro profissional com nome parecido */}
+            {profissionais.filter(o=>(o.uid||o.id)!==(u.uid||u.id)&&normNome(o.nome)===normNome(u.nome)).map(outro=>(
+              <Btn key={outro.uid||outro.id} small onClick={()=>setModalDuplic({manter:u,remover:outro})} style={{background:C.dangerLight,color:C.danger,border:`1px solid ${C.danger}44`,fontSize:11}}>🔗 Mesclar duplicata</Btn>
+            ))}
           </div>
         </Card>))}
         {profissionais.length===0&&<Card><p style={{color:C.muted,margin:0}}>Nenhum profissional cadastrado ainda.</p></Card>}
