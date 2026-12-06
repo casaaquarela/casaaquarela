@@ -1468,9 +1468,128 @@ function CobrancasView({reservas,setReservas,lancamentos,setLancamentos,users,co
       const descontoVolumePct=faixaAtingida?faixaAtingida.pct:0;
       const totalResComDesconto=faixaAtingida?+(totalRes*(1-descontoVolumePct/100)).toFixed(2):totalRes;
       return{userId,name,reservas:rs,multas:ms,totalRes,totalMul,total:totalRes+totalMul,pago:pagoRes+pagoMul,horasTotais,faixaAtingida,descontoVolumePct,totalResComDesconto};
-    }).filter(p=>p.reservas.length>0||p.multas.length>0);
+    }).filter(p=>p.reservas.length>0||p.multas.length>0).sort((a,b)=>a.name.localeCompare(b.name,"pt-BR"));
 
-  const opcoesProf=[{value:"",label:"Todos os profissionais"},...Object.entries(todosIds).map(([id,name])=>({value:id,label:name}))];
+  const opcoesProf=[{value:"",label:"Todos os profissionais"},...Object.entries(todosIds).map(([id,name])=>({value:id,label:name})).sort((a,b)=>a.label.localeCompare(b.label,"pt-BR"))];
+
+  // Relatório PDF
+  const[modalRelatorio,setModalRelatorio]=useState(false);
+  const[tipoRelatorio,setTipoRelatorio]=useState("resumido");
+
+  const gerarRelatorio=()=>{
+    const nomeMes=MONTH_FULL[mes];
+    const profsFiltrados=filtroPro?porUser.filter(p=>p.userId===filtroPro):porUser;
+    const profSort=[...profsFiltrados].sort((a,b)=>a.name.localeCompare(b.name,"pt-BR"));
+    const isDetalhado=tipoRelatorio==="detalhado";
+    const nomeClinica=config.nomeClinica||"Casa Aquarela";
+
+    let linhas="";
+    for(const pro of profSort){
+      const totalDevido=(pro.total-pro.pago);
+      const valorFinal=pro.faixaAtingida?pro.totalResComDesconto+pro.totalMul:pro.total;
+      const valorPendente=Math.max(0,valorFinal-pro.pago);
+
+      if(isDetalhado){
+        const reservasOrdenadas=[...pro.reservas].sort((a,b)=>a.date<b.date?-1:1);
+        const multasOrdenadas=[...pro.multas].sort((a,b)=>a.date<b.date?-1:1);
+        const reservasHtml=reservasOrdenadas.map(r=>{
+          const sala=salas.find(s=>s.id===r.sala);
+          const horario=r.horaInicio&&r.horaFim?` (${r.horaInicio}–${r.horaFim})`:"";
+          const pago=r.pago?'<span class="pago">Pago</span>':'<span class="pendente">Pendente</span>';
+          return `<tr><td>${fmt(r.date)}</td><td>${sala?sala.label:r.sala||"—"}</td><td>${horario}</td><td class="val">${fmtR(r.valor||0)}</td><td>${pago}</td></tr>`;
+        }).join("");
+        const multasHtml=multasOrdenadas.map(l=>{
+          const dispensada=l.valor===0;
+          return `<tr class="multa-row"><td>${fmt(l.date)}</td><td colspan="2">${l.justificativa||"Cancelamento"}</td><td class="val">${dispensada?"Dispensada":fmtR(l.valor||0)}</td><td>${l.pago||dispensada?'<span class="pago">Pago</span>':'<span class="pendente">Pendente</span>'}</td></tr>`;
+        }).join("");
+        const descontoHtml=pro.faixaAtingida?`<div class="desconto-info">🎯 Faixa de desconto atingida: ${pro.faixaAtingida.horas}h+ → ${pro.descontoVolumePct}% — Valor com desconto: <strong>${fmtR(pro.totalResComDesconto)}</strong> (economia: ${fmtR(pro.totalRes-pro.totalResComDesconto)})</div>`:"";
+        linhas+=`
+          <div class="pro-bloco">
+            <div class="pro-header">
+              <span class="pro-nome">${pro.name}</span>
+              <span class="pro-total ${valorPendente>0?"pendente-txt":"pago-txt"}">${valorPendente>0?fmtR(valorPendente)+" pendente":"✓ Quitado"}</span>
+            </div>
+            <div class="pro-resumo">
+              🕐 ${pro.horasTotais.toFixed(1)}h reservadas &nbsp;|&nbsp; Valor cheio: ${fmtR(pro.totalRes)}${pro.totalMul>0?` &nbsp;|&nbsp; Multas: ${fmtR(pro.totalMul)}`:""}
+            </div>
+            ${descontoHtml}
+            ${pro.reservas.length>0?`<table><thead><tr><th>Data</th><th>Sala</th><th>Horário</th><th>Valor</th><th>Status</th></tr></thead><tbody>${reservasHtml}</tbody></table>`:""}
+            ${pro.multas.length>0?`<div class="multas-titulo">Multas por cancelamento</div><table><thead><tr><th>Data</th><th colspan="2">Descrição</th><th>Valor</th><th>Status</th></tr></thead><tbody>${multasHtml}</tbody></table>`:""}
+            <div class="pro-total-linha">Total a receber: <strong>${fmtR(valorFinal)}</strong> &nbsp;|&nbsp; Pago: ${fmtR(pro.pago)} &nbsp;|&nbsp; <span class="${valorPendente>0?"pendente-txt":"pago-txt"}">Pendente: ${fmtR(valorPendente)}</span></div>
+          </div>`;
+      } else {
+        linhas+=`
+          <div class="pro-bloco resumido">
+            <span class="pro-nome">${pro.name}</span>
+            <div class="resumido-info">
+              ${pro.horasTotais>0?`🕐 ${pro.horasTotais.toFixed(1)}h`:""}
+              ${pro.faixaAtingida?`<span class="badge-desc">${pro.descontoVolumePct}% desc.</span>`:""}
+            </div>
+            <span class="pro-total-val ${valorPendente>0?"pendente-txt":"pago-txt"}">${valorPendente>0?fmtR(valorPendente)+" pendente":"✓ Quitado"}</span>
+          </div>`;
+      }
+    }
+
+    const html=`<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<title>Relatório de Cobranças — ${nomeMes}/${ano}</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;}
+  body{font-family:'Helvetica Neue',Arial,sans-serif;color:#2C3E2D;background:#fff;padding:28px 32px;font-size:13px;}
+  .header{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:24px;padding-bottom:16px;border-bottom:2px solid #4A7C4E;}
+  .clinic-name{font-size:22px;font-weight:800;color:#4A7C4E;}
+  .report-title{font-size:15px;color:#4A5C4B;margin-top:4px;}
+  .report-meta{text-align:right;font-size:12px;color:#8A9E8B;}
+  .pro-bloco{border:1px solid #DDD5C0;border-radius:8px;padding:14px 16px;margin-bottom:14px;page-break-inside:avoid;}
+  .pro-bloco.resumido{display:flex;align-items:center;gap:12px;padding:12px 16px;}
+  .pro-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;}
+  .pro-nome{font-size:15px;font-weight:700;color:#2C3E2D;}
+  .pro-resumo{font-size:12px;color:#4A5C4B;margin-bottom:6px;background:#F0EBE0;padding:6px 10px;border-radius:6px;}
+  .desconto-info{font-size:12px;color:#4A7C4E;background:#EEF5EE;padding:6px 10px;border-radius:6px;margin-bottom:8px;}
+  .pro-total-linha{font-size:12px;color:#4A5C4B;margin-top:8px;padding-top:6px;border-top:1px solid #DDD5C0;}
+  .pro-total-val{font-size:14px;font-weight:700;margin-left:auto;}
+  .resumido-info{font-size:12px;color:#8A9E8B;flex:1;}
+  .badge-desc{background:#EEF5EE;color:#4A7C4E;border-radius:4px;padding:1px 6px;font-weight:600;}
+  table{width:100%;border-collapse:collapse;margin-top:8px;font-size:12px;}
+  th{background:#F0EBE0;color:#4A5C4B;padding:6px 8px;text-align:left;font-weight:600;}
+  td{padding:5px 8px;border-top:1px solid #EEE;}
+  td.val{text-align:right;font-weight:600;}
+  tr.multa-row td{color:#C0392B;}
+  .multas-titulo{font-size:11px;color:#C0392B;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;margin-top:12px;margin-bottom:4px;}
+  .pago{color:#4A7C4E;font-weight:600;}
+  .pendente{color:#C07A00;font-weight:600;}
+  .pendente-txt{color:#C07A00;font-weight:700;}
+  .pago-txt{color:#4A7C4E;font-weight:700;}
+  .footer{margin-top:28px;padding-top:12px;border-top:1px solid #DDD5C0;font-size:11px;color:#8A9E8B;text-align:center;}
+  @media print{body{padding:16px 18px;}@page{margin:1.5cm;}}
+</style>
+</head>
+<body>
+<div class="header">
+  <div>
+    <div class="clinic-name">${nomeClinica}</div>
+    <div class="report-title">Relatório de Cobranças — ${nomeMes}/${ano}${isDetalhado?" (Detalhado)":" (Resumido)"}</div>
+  </div>
+  <div class="report-meta">
+    <div>Gerado em ${new Date().toLocaleDateString("pt-BR")} às ${new Date().toLocaleTimeString("pt-BR",{hour:"2-digit",minute:"2-digit"})}</div>
+    <div>${filtroPro&&profSort[0]?"Profissional: "+profSort[0].name:"Todos os profissionais"}</div>
+  </div>
+</div>
+${linhas}
+<div class="footer">${nomeClinica} · Relatório gerado automaticamente</div>
+</body>
+</html>`;
+
+    const w=window.open("","_blank","width=900,height=700");
+    if(w){
+      w.document.write(html);
+      w.document.close();
+      setTimeout(()=>w.print(),400);
+    }
+    setModalRelatorio(false);
+  };
 
   // Componente de linha padrao
   const[modalDesconto,setModalDesconto]=useState(null);
@@ -1520,7 +1639,34 @@ function CobrancasView({reservas,setReservas,lancamentos,setLancamentos,users,co
 
   return(
     <div>
-      <h2 style={{margin:"0 0 20px",color:C.text,fontSize:22,fontWeight:800}}>Cobranças</h2>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:20}}>
+        <h2 style={{margin:0,color:C.text,fontSize:22,fontWeight:800}}>Cobranças</h2>
+        <Btn onClick={()=>setModalRelatorio(true)}>📄 Relatório</Btn>
+      </div>
+
+      {/* Modal relatório */}
+      {modalRelatorio&&(
+        <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.45)",zIndex:9999,display:"flex",alignItems:"center",justifyContent:"center",padding:16}}>
+          <div style={{background:C.white,borderRadius:16,padding:28,maxWidth:420,width:"100%",boxShadow:"0 8px 32px rgba(0,0,0,0.18)"}}>
+            <div style={{fontWeight:800,fontSize:17,color:C.text,marginBottom:4}}>📄 Gerar Relatório</div>
+            <div style={{fontSize:13,color:C.muted,marginBottom:18}}>{MONTH_FULL[mes]}/{ano} · {filtroPro?porUser.find(p=>p.userId===filtroPro)?.name||"Profissional":"Todos os profissionais"}</div>
+            <div style={{fontWeight:700,fontSize:13,color:C.textMid,marginBottom:10}}>Tipo de relatório:</div>
+            <div style={{display:"flex",flexDirection:"column",gap:10,marginBottom:20}}>
+              {[["resumido","📋 Resumido","Apenas nome do profissional e valor a pagar"],["detalhado","🗂️ Detalhado","Datas, salas, horários e multas que compõem o valor"]].map(([v,l,desc])=>(
+                <button key={v} onClick={()=>setTipoRelatorio(v)}
+                  style={{display:"flex",flexDirection:"column",alignItems:"flex-start",padding:"12px 14px",border:`2px solid ${tipoRelatorio===v?C.accent:C.border}`,borderRadius:10,background:tipoRelatorio===v?C.accentLight:C.white,cursor:"pointer",fontFamily:"inherit",textAlign:"left"}}>
+                  <span style={{fontWeight:700,fontSize:14,color:tipoRelatorio===v?C.accent:C.text}}>{l}</span>
+                  <span style={{fontSize:12,color:C.muted,marginTop:2}}>{desc}</span>
+                </button>
+              ))}
+            </div>
+            <div style={{display:"flex",gap:10}}>
+              <Btn variant="secondary" onClick={()=>setModalRelatorio(false)}>Cancelar</Btn>
+              <Btn onClick={gerarRelatorio} style={{flex:1}}>Gerar PDF</Btn>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Filtros */}
       <div style={{display:"flex",gap:12,marginBottom:16,flexWrap:"wrap",alignItems:"flex-end"}}>
