@@ -521,7 +521,7 @@ function ModalReserva({onClose,onSave,reservas,config,userProfile,editando,inici
           <label style={{display:"block",fontSize:12,color:C.textMid,marginBottom:5,fontWeight:600}}>Profissional</label>
           <select value={profSel} onChange={e=>setProfSel(e.target.value)}
             style={{width:"100%",background:C.surfaceAlt,border:`1px solid ${C.accent}`,borderRadius:8,color:C.text,padding:"8px 11px",fontSize:14,fontFamily:"inherit",fontWeight:600}}>
-            {users.filter(u=>u.uid).map(u=>(
+            {[...users.filter(u=>u.uid)].sort((a,b)=>(a.nome||a.email||"").localeCompare(b.nome||b.email||"","pt-BR")).map(u=>(
               <option key={u.uid} value={u.uid}>{u.nome||u.email}{u.role==="manager"?" (gestor)":""}</option>
             ))}
           </select>
@@ -1826,7 +1826,8 @@ function ProfissionaisView({users,setUsers,reservas,setReservas}){
 
   // Detecta pares de duplicados (mesmo nome, UIDs diferentes) — normaliza acentos para pegar variações como Gonçalves/Goncalves
   const normNome=n=>(n||"").trim().toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,"");
-  const profissionais=users.filter(u=>u.role==="professional"||u.role==="manager");
+  // Inclui todos os usuários com uid — assim perfis com role incomum (ex: "admin", null) também aparecem e podem ser mesclados/deletados
+  const profissionais=users.filter(u=>u.uid||u.id);
   const duplicados=[];
   const nomesVistos={};
   for(const u of profissionais){
@@ -2129,8 +2130,8 @@ function HistoricoView({historico,users,reservas}){
   const[filtroPro,setFiltroPro]=useState("");
   const[filtroTipo,setFiltroTipo]=useState("todos");
 
-  const profissionais=users.filter(u=>u.role==="professional");
-  const opcoesProf=[{value:"",label:"Todos os profissionais"},...profissionais.map(p=>({value:p.uid,label:p.nome||p.email}))];
+  const profissionais=users.filter(u=>u.uid||u.id);
+  const opcoesProf=[{value:"",label:"Todos os profissionais"},...[...profissionais].sort((a,b)=>(a.nome||a.email||"").localeCompare(b.nome||b.email||"","pt-BR")).map(p=>({value:p.uid||p.id,label:p.nome||p.email}))];
 
   const fmtDtHr=(iso)=>{
     if(!iso)return"";
