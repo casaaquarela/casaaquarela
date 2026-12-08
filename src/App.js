@@ -1,7 +1,7 @@
 /* eslint-disable no-restricted-globals */
 import { useState, useEffect } from "react";
 import { signInWithEmailAndPassword, signOut, createUserWithEmailAndPassword, sendPasswordResetEmail } from "firebase/auth";
-import { doc, setDoc, getDoc, getDocs, addDoc, collection, onSnapshot, deleteDoc } from "firebase/firestore";
+import { doc, setDoc, getDoc, getDocs, addDoc, collection, onSnapshot, deleteDoc, writeBatch } from "firebase/firestore";
 import { auth, db } from "./firebase";
 
 const C = {
@@ -1163,10 +1163,11 @@ function AgendaView({reservas,setReservas,users,userProfile,config,isManager}){
       if(ids.length===0){alert("Nenhuma reserva encontrada para excluir. As reservas desta série podem já ter sido excluídas ou todas estão pagas.");setExcluindo(null);return;}
     }
     if(ids.length===0){alert("Nenhuma reserva encontrada para excluir.");setExcluindo(null);return;}
-    // Apaga em lotes de 10 para não sobrecarregar o Firebase
-    for(let i=0;i<ids.length;i+=10){
-      const lote=ids.slice(i,i+10);
-      await Promise.all(lote.map(id=>deleteDoc(doc(db,"reservas",id))));
+    // writeBatch: até 500 deletes atômicos por batch — muito mais rápido que deleteDoc individual
+    for(let i=0;i<ids.length;i+=500){
+      const batch=writeBatch(db);
+      ids.slice(i,i+500).forEach(id=>batch.delete(doc(db,"reservas",id)));
+      await batch.commit();
     }
     setReservas(prev=>prev.filter(r=>!ids.includes(r.id)));
     setExcluindo(null);
