@@ -1,7 +1,7 @@
 /* eslint-disable no-restricted-globals */
 import { useState, useEffect } from "react";
 import { signInWithEmailAndPassword, signOut, createUserWithEmailAndPassword, sendPasswordResetEmail } from "firebase/auth";
-import { doc, setDoc, getDoc, getDocs, collection, onSnapshot, deleteDoc } from "firebase/firestore";
+import { doc, setDoc, getDoc, getDocs, addDoc, collection, onSnapshot, deleteDoc } from "firebase/firestore";
 import { auth, db } from "./firebase";
 
 const C = {
@@ -1410,8 +1410,6 @@ function DashboardView({reservas,lancamentos,users,config}){
         <div style={{fontSize:12,color:C.muted}}>{MONTH_FULL[agora.getMonth()]} {agora.getFullYear()} · {fmt(hojeStr)}</div>
       </div>
 
-      <AlertasVencimento reservas={reservas}/>
-
       {/* Agora na clínica */}
       <Card style={{marginBottom:12,border:agoraClinica.length>0?`2px solid ${C.accent}`:undefined}}>
         <SecTitle icon="🏥">Agora na clínica</SecTitle>
@@ -1435,39 +1433,53 @@ function DashboardView({reservas,lancamentos,users,config}){
       </Card>
 
       {/* Stats do mês — 2 colunas */}
-      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:12}}>
-        <Stat label="Reservas no mês" value={mesRes.length} sub={`hoje: ${hojRes.length}`}/>
-        <Stat label="Faturamento" value={fmtR(totalValor)} color={C.text}/>
-        <Stat label="Recebido" value={fmtR(totalPago)} color={C.success}/>
-        <Stat label="A receber" value={fmtR(totalPendente)} color={totalPendente>0?C.warning:C.success}/>
-      </div>
+      {(()=>{
+        const horasMes=mesRes.filter(r=>r.modo!=="mensal").reduce((s,r)=>s+calcHoras(r.horaInicio,r.horaFim),0);
+        return(
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:12}}>
+            <Stat label="Reservas no mês" value={mesRes.length} sub={`${horasMes.toFixed(0)}h · hoje: ${hojRes.length}`}/>
+            <Stat label="Faturamento" value={fmtR(totalValor)} color={C.text}/>
+            <Stat label="Recebido" value={fmtR(totalPago)} color={C.success}/>
+            <Stat label="A receber" value={fmtR(totalPendente)} color={totalPendente>0?C.warning:C.success}/>
+          </div>
+        );
+      })()}
 
-      {/* Agenda de hoje */}
+      {/* Agenda de hoje — colunas por sala */}
       <Card style={{marginBottom:12}}>
         <SecTitle icon="📅">Hoje — {fmt(hojeStr)}</SecTitle>
         {hojRes.length===0
           ?<p style={{color:C.muted,fontSize:13,margin:0}}>Nenhum agendamento hoje.</p>
-          :<>
-            {agoraClinica.map(r=><ReservaRow key={r.id} r={r} destaque={true}/>)}
-            {proximas.length>0&&(
-              <>
-                {proximas.length>0&&agoraClinica.length>0&&<div style={{fontSize:11,color:C.muted,margin:"10px 0 4px",fontWeight:600,textTransform:"uppercase",letterSpacing:"0.05em"}}>A seguir</div>}
-                {proximas.map(r=><ReservaRow key={r.id} r={r} destaque={null}/>)}
-              </>
-            )}
-            {encerradas.length>0&&(
-              <>
-                <div style={{fontSize:11,color:C.muted,margin:"10px 0 4px",fontWeight:600,textTransform:"uppercase",letterSpacing:"0.05em"}}>Encerradas</div>
-                {encerradas.map(r=><ReservaRow key={r.id} r={r} destaque={false}/>)}
-              </>
-            )}
-          </>
+          :<div style={{display:"grid",gridTemplateColumns:`repeat(${salas.length},1fr)`,gap:8}}>
+            {[...salas].sort((a,b)=>a.label.localeCompare(b.label,"pt-BR")).map(sala=>{
+              const resSala=hojRes.filter(r=>r.sala===sala.id);
+              return(
+                <div key={sala.id}>
+                  <div style={{fontSize:11,fontWeight:800,color:sala.cor,marginBottom:6,textAlign:"center",background:sala.corLight,borderRadius:6,padding:"3px 0"}}>{sala.label}</div>
+                  {resSala.length===0
+                    ?<div style={{fontSize:11,color:C.muted,textAlign:"center",padding:"8px 0"}}>—</div>
+                    :resSala.map(r=>{
+                      const agora2=r.horaInicio<=horaAgora&&r.horaFim>horaAgora;
+                      const enc=r.horaFim<=horaAgora;
+                      return(
+                        <div key={r.id} style={{padding:"6px 4px",borderBottom:`1px solid ${C.border}`,opacity:enc?0.45:1}}>
+                          <div style={{fontSize:11,fontWeight:700,color:C.textMid}}>{r.horaInicio}–{r.horaFim}</div>
+                          <div style={{fontSize:12,fontWeight:700,color:C.text,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{nomeAbrev(r.userName||"")}</div>
+                          {agora2&&<div style={{background:C.accentLight,color:C.accent,fontSize:9,fontWeight:800,padding:"1px 5px",borderRadius:10,display:"inline-block",marginTop:2}}>AGORA</div>}
+                        </div>
+                      );
+                    })
+                  }
+                </div>
+              );
+            })}
+          </div>
         }
       </Card>
 
-      {/* Ocupação das salas no mês */}
+      {/* Ocupação mensal das salas */}
       <Card style={{marginBottom:12}}>
-        <SecTitle icon="📊">Ocupação das salas — {MONTH_SHORT[agora.getMonth()]}</SecTitle>
+        <SecTitle icon="📊">Ocupação mensal — {MONTH_FULL[agora.getMonth()]} {agora.getFullYear()}</SecTitle>
         {porSala.map(s=>(
           <div key={s.id} style={{marginBottom:14}}>
             <div style={{display:"flex",justifyContent:"space-between",marginBottom:4,alignItems:"baseline"}}>
@@ -1481,11 +1493,11 @@ function DashboardView({reservas,lancamentos,users,config}){
         ))}
       </Card>
 
-      {/* Pendências do mês */}
+      {/* Pendências do mês — ordem alfabética */}
       {pendencias.length>0&&(
         <Card style={{marginBottom:12}}>
-          <SecTitle icon="⚠️">Pendências — {MONTH_SHORT[agora.getMonth()]}</SecTitle>
-          {pendencias.map(p=>(
+          <SecTitle icon="⚠️">Pendências — {MONTH_FULL[agora.getMonth()]}</SecTitle>
+          {[...pendencias].sort((a,b)=>(a.nome||"").localeCompare(b.nome||"","pt-BR")).map(p=>(
             <div key={p.uid} style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"9px 0",borderBottom:`1px solid ${C.border}`}}>
               <div style={{fontSize:13,fontWeight:600,color:C.text,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",flex:1}}>{nomeAbrev(p.nome)}</div>
               <div style={{fontSize:13,fontWeight:800,color:C.warning,flexShrink:0,marginLeft:10}}>{fmtR(p.total)}</div>
@@ -1497,6 +1509,9 @@ function DashboardView({reservas,lancamentos,users,config}){
           </div>
         </Card>
       )}
+
+      {/* Alertas de vencimento — movido para o final, menos urgente visualmente */}
+      <AlertasVencimento reservas={reservas}/>
     </div>
   );
 }
@@ -1918,6 +1933,58 @@ function ProfissionaisView({users,setUsers,reservas,setReservas}){
   const[aplicando,setAplicando]=useState(false);
   const[modalDuplic,setModalDuplic]=useState(null); // {manter, remover} para merge de duplicados
   const[merging,setMerging]=useState(false);
+  const[estendendo,setEstendendo]=useState(false);
+  const[resultadoExtensao,setResultadoExtensao]=useState(null); // {series, criadas}
+
+  // Estende séries semanais e quinzenais para 24 meses a partir do início de cada série
+  const estenderSeries=async()=>{
+    if(!window.confirm("Isso vai completar todas as séries semanais e quinzenais ativas para 24 meses.\n\nDeseja continuar?"))return;
+    setEstendendo(true);
+    setResultadoExtensao(null);
+    try{
+      const addDays=(dateStr,n)=>{const d=new Date(dateStr+"T12:00:00Z");d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10);};
+      const addMonths=(dateStr,n)=>{const d=new Date(dateStr+"T12:00:00Z");d.setUTCMonth(d.getUTCMonth()+n);return d.toISOString().slice(0,10);};
+      const hoje=new Date().toISOString().slice(0,10);
+      // Filtrar apenas recorrentes semanal/quinzenal com serieId
+      const recorrentes=reservas.filter(r=>r.serieId&&(r.recorrencia==="semanal"||r.recorrencia==="quinzenal"));
+      // Agrupar por serieId
+      const porSerie={};
+      for(const r of recorrentes){if(!porSerie[r.serieId])porSerie[r.serieId]=[];porSerie[r.serieId].push(r);}
+      let seriesExtendidas=0;let totalCriadas=0;
+      for(const[serieId,ocorrencias]of Object.entries(porSerie)){
+        const sorted=ocorrencias.sort((a,b)=>a.date.localeCompare(b.date));
+        const primeira=sorted[0];
+        const ultima=sorted[sorted.length-1];
+        // Só séries que ainda têm ocorrências futuras (ou pelo menos em dezembro)
+        const temFuturas=sorted.some(r=>r.date>=hoje);
+        if(!temFuturas)continue;
+        const serieInicio=primeira.serieInicio||primeira.date;
+        const dataLimite=addMonths(serieInicio,24);
+        if(ultima.date>=dataLimite)continue; // já ok
+        const datasExistentes=new Set(sorted.map(r=>r.date));
+        const intervalo=primeira.recorrencia==="quinzenal"?14:7;
+        let dataAtual=addDays(ultima.date,intervalo);
+        const novas=[];
+        while(dataAtual<=dataLimite){
+          if(!datasExistentes.has(dataAtual)){
+            const nova={...primeira,date:dataAtual,serieInicio,serieFim:dataLimite,semFim:primeira.semFim!==false};
+            delete nova.id;delete nova.pago;delete nova.excecao;
+            novas.push(nova);
+          }
+          dataAtual=addDays(dataAtual,intervalo);
+        }
+        if(novas.length>0){
+          await Promise.all(novas.map(r=>{const {id:_,...rest}=r;return addDoc(collection(db,"reservas"),rest);}));
+          // Atualiza estado local também
+          const comIds=novas.map(r=>({...r,id:Math.random().toString(36).slice(2)}));
+          setReservas(prev=>[...prev,...comIds]);
+          seriesExtendidas++;totalCriadas+=novas.length;
+        }
+      }
+      setResultadoExtensao({series:seriesExtendidas,criadas:totalCriadas});
+    }catch(e){alert("Erro ao estender séries: "+e.message);}
+    setEstendendo(false);
+  };
 
   const abrirNovo=()=>{setEditando(null);setForm({nome:"",email:"",senha:"",role:"professional",color:"#4A7C4E",desconto:""});setErro("");setModal(true);};
   const abrirEditar=(u)=>{setEditando(u);setForm({nome:u.nome||"",email:u.email||"",senha:"",role:u.role||"professional",color:u.color||"#4A7C4E",desconto:u.desconto!=null?String(u.desconto):""});setErro("");setModal(true);};
@@ -2038,10 +2105,24 @@ function ProfissionaisView({users,setUsers,reservas,setReservas}){
 
   return(
     <div>
-      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:20}}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
         <h2 style={{margin:0,color:C.text,fontSize:22,fontWeight:800}}>Profissionais</h2>
         <Btn onClick={abrirNovo}>+ Cadastrar</Btn>
       </div>
+
+      {/* Botão de manutenção: estender séries */}
+      <Card style={{marginBottom:16,background:C.accentLight,border:`1px solid ${C.accent}44`}}>
+        <div style={{display:"flex",alignItems:"center",gap:12,flexWrap:"wrap"}}>
+          <div style={{flex:1,minWidth:0}}>
+            <div style={{fontSize:13,fontWeight:700,color:C.text}}>🔄 Estender séries recorrentes</div>
+            <div style={{fontSize:12,color:C.textMid,marginTop:2}}>Garante que todas as séries semanais e quinzenais ativas vão até 24 meses a partir do início.</div>
+            {resultadoExtensao&&<div style={{fontSize:12,color:C.success,marginTop:4,fontWeight:600}}>✅ {resultadoExtensao.series} série(s) estendida(s) · {resultadoExtensao.criadas} nova(s) reserva(s) criada(s)</div>}
+          </div>
+          <Btn onClick={estenderSeries} disabled={estendendo} style={{flexShrink:0}}>
+            {estendendo?"Processando...":"Estender agora"}
+          </Btn>
+        </div>
+      </Card>
 
       {/* Alerta de duplicados */}
       {duplicados.map(({a,b},i)=>(
