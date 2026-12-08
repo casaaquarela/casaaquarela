@@ -2016,6 +2016,47 @@ function ProfissionaisView({users,setUsers,reservas,setReservas}){
   const[estendendo,setEstendendo]=useState(false);
   const[resultadoExtensao,setResultadoExtensao]=useState(null); // {series, criadas}
 
+  // Diagnóstico: mostra o que foi encontrado sem criar nada
+  const diagnosticarSeries=()=>{
+    const hoje=new Date().toISOString().slice(0,10);
+    const addMonths=(dateStr,n)=>{const d=new Date(dateStr+"T12:00:00Z");d.setUTCMonth(d.getUTCMonth()+n);return d.toISOString().slice(0,10);};
+    const totalReservas=reservas.length;
+    const comSerieId=reservas.filter(r=>r.serieId);
+    const semSerieId=reservas.filter(r=>!r.serieId&&(r.recorrencia==="semanal"||r.recorrencia==="quinzenal"));
+    const recorrentes=comSerieId.filter(r=>r.recorrencia==="semanal"||r.recorrencia==="quinzenal");
+    const porSerie={};
+    for(const r of recorrentes){if(!porSerie[r.serieId])porSerie[r.serieId]=[];porSerie[r.serieId].push(r);}
+    let linhas=[
+      `Total de reservas no estado: ${totalReservas}`,
+      `Com serieId: ${comSerieId.length}`,
+      `Semanal/quinzenal SEM serieId: ${semSerieId.length}`,
+      `Semanal/quinzenal COM serieId: ${recorrentes.length}`,
+      `Séries distintas encontradas: ${Object.keys(porSerie).length}`,
+      ``,
+      `Detalhe por série:`,
+    ];
+    for(const[sid,ocs]of Object.entries(porSerie)){
+      const sorted=ocs.sort((a,b)=>a.date.localeCompare(b.date));
+      const p=sorted[0];const u=sorted[sorted.length-1];
+      const serieInicio=p.serieInicio||p.date;
+      const limite=addMonths(serieInicio,24);
+      const temFut=sorted.some(r=>r.date>=hoje);
+      linhas.push(`• ${p.recorrencia} | ${p.sala} | ${p.horaInicio}-${p.horaFim} | ${p.userName||"?"}`);
+      linhas.push(`  Ocorrências: ${sorted.length} | ${p.date} → ${u.date}`);
+      linhas.push(`  Limite 24m: ${limite} | tem futuras: ${temFut} | já ok: ${u.date>=limite}`);
+    }
+    if(semSerieId.length>0){
+      linhas.push(`\nSemanal/quinzenal sem serieId (não serão estendidas):`);
+      const grupos={};
+      for(const r of semSerieId){const k=`${r.recorrencia}|${r.sala}|${r.horaInicio}|${r.userId}`;if(!grupos[k])grupos[k]=[];grupos[k].push(r);}
+      for(const[k,rs]of Object.entries(grupos)){
+        const s=rs.sort((a,b)=>a.date.localeCompare(b.date));
+        linhas.push(`• ${k} | ${s.length} ocorrências | ${s[0].date}→${s[s.length-1].date}`);
+      }
+    }
+    alert(linhas.join("\n"));
+  };
+
   // Estende séries semanais e quinzenais para 24 meses a partir do início de cada série
   const estenderSeries=async()=>{
     if(!window.confirm("Isso vai completar todas as séries semanais e quinzenais ativas para 24 meses.\n\nDeseja continuar?"))return;
@@ -2025,17 +2066,32 @@ function ProfissionaisView({users,setUsers,reservas,setReservas}){
       const addDays=(dateStr,n)=>{const d=new Date(dateStr+"T12:00:00Z");d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10);};
       const addMonths=(dateStr,n)=>{const d=new Date(dateStr+"T12:00:00Z");d.setUTCMonth(d.getUTCMonth()+n);return d.toISOString().slice(0,10);};
       const hoje=new Date().toISOString().slice(0,10);
-      // Filtrar apenas recorrentes semanal/quinzenal com serieId
+      // Filtrar recorrentes com serieId
       const recorrentes=reservas.filter(r=>r.serieId&&(r.recorrencia==="semanal"||r.recorrencia==="quinzenal"));
-      // Agrupar por serieId
+      // Também pegar semanal/quinzenal SEM serieId — agrupar por sala+hora+usuário como série implícita
+      const semSerieId=reservas.filter(r=>!r.serieId&&(r.recorrencia==="semanal"||r.recorrencia==="quinzenal"));
+      // Agrupar as sem serieId como séries pelo padrão sala+hora+userId
+      const gruposSemId={};
+      for(const r of semSerieId){
+        const k=`${r.sala}|${r.horaInicio}|${r.horaFim}|${r.userId||r.userName||"?"}|${r.recorrencia}`;
+        if(!gruposSemId[k])gruposSemId[k]=[];gruposSemId[k].push(r);
+      }
+      // Agrupar com serieId
       const porSerie={};
       for(const r of recorrentes){if(!porSerie[r.serieId])porSerie[r.serieId]=[];porSerie[r.serieId].push(r);}
+      // Adicionar grupos sem serieId como séries com ID sintético
+      for(const[k,rs]of Object.entries(gruposSemId)){
+        // Só processar grupos com múltiplas ocorrências (padrão real de série)
+        if(rs.length>=2){
+          const sintetico="__grupo__"+k;
+          if(!porSerie[sintetico])porSerie[sintetico]=rs;
+        }
+      }
       let seriesExtendidas=0;let totalCriadas=0;
       for(const[serieId,ocorrencias]of Object.entries(porSerie)){
         const sorted=ocorrencias.sort((a,b)=>a.date.localeCompare(b.date));
         const primeira=sorted[0];
         const ultima=sorted[sorted.length-1];
-        // Só séries que ainda têm ocorrências futuras (ou pelo menos em dezembro)
         const temFuturas=sorted.some(r=>r.date>=hoje);
         if(!temFuturas)continue;
         const serieInicio=primeira.serieInicio||primeira.date;
@@ -2047,7 +2103,9 @@ function ProfissionaisView({users,setUsers,reservas,setReservas}){
         const novas=[];
         while(dataAtual<=dataLimite){
           if(!datasExistentes.has(dataAtual)){
-            const nova={...primeira,date:dataAtual,serieInicio,serieFim:dataLimite,semFim:primeira.semFim!==false};
+            // Para grupos sem serieId, criar um serieId real agora
+            const novoSerieId=serieId.startsWith("__grupo__")?uid():serieId;
+            const nova={...primeira,date:dataAtual,serieId:novoSerieId,serieInicio,serieFim:dataLimite,semFim:true};
             delete nova.id;delete nova.pago;delete nova.excecao;
             novas.push(nova);
           }
@@ -2055,7 +2113,6 @@ function ProfissionaisView({users,setUsers,reservas,setReservas}){
         }
         if(novas.length>0){
           await Promise.all(novas.map(r=>{const {id:_,...rest}=r;return addDoc(collection(db,"reservas"),rest);}));
-          // Atualiza estado local também
           const comIds=novas.map(r=>({...r,id:Math.random().toString(36).slice(2)}));
           setReservas(prev=>[...prev,...comIds]);
           seriesExtendidas++;totalCriadas+=novas.length;
@@ -2198,9 +2255,14 @@ function ProfissionaisView({users,setUsers,reservas,setReservas}){
             <div style={{fontSize:12,color:C.textMid,marginTop:2}}>Garante que todas as séries semanais e quinzenais ativas vão até 24 meses a partir do início.</div>
             {resultadoExtensao&&<div style={{fontSize:12,color:C.success,marginTop:4,fontWeight:600}}>✅ {resultadoExtensao.series} série(s) estendida(s) · {resultadoExtensao.criadas} nova(s) reserva(s) criada(s)</div>}
           </div>
-          <Btn onClick={estenderSeries} disabled={estendendo} style={{flexShrink:0}}>
-            {estendendo?"Processando...":"Estender agora"}
-          </Btn>
+          <div style={{display:"flex",flexDirection:"column",gap:6,flexShrink:0}}>
+            <Btn onClick={estenderSeries} disabled={estendendo}>
+              {estendendo?"Processando...":"Estender agora"}
+            </Btn>
+            <Btn variant="secondary" onClick={diagnosticarSeries} disabled={estendendo} style={{fontSize:11}}>
+              🔍 Diagnóstico
+            </Btn>
+          </div>
         </div>
       </Card>
 
