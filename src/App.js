@@ -440,22 +440,25 @@ function ModalReserva({onClose,onSave,reservas,config,userProfile,editando,inici
   );
 
   if(isEdit){
-    // Edição: fluxo simples, sem wizard
+    // Edição: fluxo completo mas sem wizard
     return(
       <Modal title="Editar Reserva" onClose={onClose}>
         {editandoSomente&&(
           <div style={{background:C.accentLight,border:`1px solid ${C.accent}44`,borderRadius:10,padding:"12px 14px",marginBottom:14}}>
             <div style={{fontWeight:700,color:C.accent,fontSize:14,marginBottom:4}}>✏️ Edição pontual — somente este horário</div>
-            <div style={{fontSize:12,color:C.textMid}}>O valor ({fmtR(editando.valor||0)}) e a recorrência da série não serão alterados. Somente data, horário e sala mudam nesta ocorrência específica.</div>
+            <div style={{fontSize:12,color:C.textMid}}>Apenas data, horário e sala mudam nesta ocorrência específica.</div>
           </div>
         )}
+        {/* Sala */}
         <div style={{marginBottom:14}}>
           <label style={{display:"block",fontSize:12,color:C.textMid,marginBottom:8,fontWeight:600}}>Sala</label>
           <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
             {salas.map(s=>(<button key={s.id} onClick={s.bloqueada?()=>alert("🚧 Sala 3 bloqueada."):()=>setSala(s.id)} style={{flex:1,minWidth:80,padding:"10px",border:`2px solid ${sala===s.id?s.cor:C.border}`,borderRadius:10,background:s.bloqueada?"#f0f0f0":sala===s.id?s.corLight:C.white,cursor:s.bloqueada?"not-allowed":"pointer",fontFamily:"inherit",fontWeight:700,color:s.bloqueada?C.muted:sala===s.id?s.cor:C.textMid,fontSize:14,opacity:s.bloqueada?0.6:1}}>{s.label}{s.bloqueada&&<div style={{fontSize:9,color:C.muted,fontWeight:500,marginTop:2}}>Em reforma</div>}</button>))}
           </div>
         </div>
+        {/* Data */}
         <Field label="Data" type="date" value={data} onChange={setData}/>
+        {/* Horário */}
         {modo==="avulsa"&&(
           <div>
             <Field label="Início" value={hIni} onChange={v=>{setHIni(v);const[hh,mm]=v.split(":").map(Number);const fH=hh+1;if(fH<=23)setHFim(String(fH).padStart(2,"0")+":"+String(mm).padStart(2,"0"));}} options={horaOptions}/>
@@ -468,6 +471,31 @@ function ModalReserva({onClose,onSave,reservas,config,userProfile,editando,inici
           <label style={{display:"block",fontSize:12,color:C.textMid,marginBottom:8,fontWeight:600}}>Período</label>
           <div style={{display:"flex",gap:8}}>{Object.entries(periodos).map(([k,p])=>(<button key={k} onClick={()=>setPeriodo(k)} style={{flex:1,padding:"10px 8px",border:`2px solid ${periodo===k?C.accent:C.border}`,borderRadius:10,background:periodo===k?C.accentLight:C.white,cursor:"pointer",fontFamily:"inherit"}}><div style={{fontWeight:700,fontSize:13,color:periodo===k?C.accent:C.text}}>{p.label}</div><div style={{fontSize:11,color:C.muted,marginTop:2}}>{p.inicio}–{p.fim}</div></button>))}</div>
         </div>)}
+        {/* Recorrência — só se não for edição pontual */}
+        {!editandoSomente&&(
+          <div style={{marginBottom:14}}>
+            <label style={{display:"block",fontSize:12,color:C.textMid,marginBottom:8,fontWeight:600}}>Recorrência</label>
+            <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+              {[{value:"unica",label:"Avulsa"},{value:"semanal",label:"Semanal"},{value:"quinzenal",label:"Quinzenal"},{value:"parceria",label:"Parceria"}].map(op=>(
+                <button key={op.value} onClick={()=>setRecorrencia(op.value)}
+                  style={{flex:"1 1 70px",padding:"9px 8px",border:`2px solid ${recorrencia===op.value?(op.value==="parceria"?C.fixo:C.accent):C.border}`,borderRadius:10,background:recorrencia===op.value?(op.value==="parceria"?C.fixoLight:C.accentLight):C.white,cursor:"pointer",fontFamily:"inherit",fontWeight:700,fontSize:13,color:recorrencia===op.value?(op.value==="parceria"?C.fixo:C.accent):C.textMid}}>
+                  {op.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        {/* Modalidade */}
+        <div style={{marginBottom:14}}>
+          <label style={{display:"block",fontSize:12,color:C.textMid,marginBottom:8,fontWeight:600}}>Modalidade</label>
+          <div style={{display:"flex",gap:8}}>
+            {[["presencial","🏢 Presencial"],["online","💻 Online"]].map(([v,l])=>(
+              <button key={v} onClick={()=>setModalidade(v)} style={{flex:1,padding:"9px",border:`2px solid ${modalidade===v?C.accent:C.border}`,borderRadius:10,background:modalidade===v?C.accentLight:C.white,cursor:"pointer",fontFamily:"inherit",fontWeight:700,color:modalidade===v?C.accent:C.textMid,fontSize:13}}>{l}</button>
+            ))}
+          </div>
+        </div>
+        {/* Resumo valor */}
+        <div style={{background:C.accentLight,border:`1px solid ${C.accent}33`,borderRadius:8,padding:"10px 14px",marginBottom:14,fontSize:14,color:C.text,fontWeight:700}}>{resumoValor}</div>
         {erro&&<div style={{background:C.dangerLight,color:C.danger,border:`1px solid ${C.danger}33`,borderRadius:8,padding:"8px 12px",fontSize:13,marginBottom:12}}>{erro}</div>}
         <div style={{display:"flex",gap:10,justifyContent:"flex-end"}}><Btn variant="secondary" onClick={onClose}>Cancelar</Btn><Btn onClick={salvar}>Salvar</Btn></div>
       </Modal>
@@ -847,11 +875,11 @@ function ModalAcoes({reserva,onClose,onEditar,onCancelar,onExcluir,onDesconto,is
             )}
 
             <div style={{display:"flex",flexDirection:"column",gap:10}}>
-              {/* Cancelar - bloqueado para semanal */}
-              {reserva.recorrencia==="semanal"?(
+              {/* Cancelar — gestor sempre pode; profissional vê aviso para semanal mas gestor não */}
+              {reserva.recorrencia==="semanal"&&!isManager?(
                 <div style={{background:C.warningLight,border:`1px solid ${C.warning}44`,borderRadius:10,padding:"12px 14px"}}>
-                  <div style={{fontWeight:700,color:C.warning,marginBottom:4,fontSize:14}}>🔒 Reserva fixa — não pode ser cancelada</div>
-                  <div style={{fontSize:13,color:C.textMid}}>Reservas semanais funcionam como pacote de garantia mensal. O pagamento é obrigatório independente do uso. Somente a edição do horário é permitida (com mais de 24h de antecedência).</div>
+                  <div style={{fontWeight:700,color:C.warning,marginBottom:4,fontSize:14}}>🔒 Reserva fixa</div>
+                  <div style={{fontSize:13,color:C.textMid}}>Reservas semanais funcionam como pacote. Para cancelar, entre em contato com o gestor.</div>
                 </div>
               ):(
                 <Btn variant="danger" full onClick={onCancelar}>
@@ -2016,47 +2044,6 @@ function ProfissionaisView({users,setUsers,reservas,setReservas}){
   const[estendendo,setEstendendo]=useState(false);
   const[resultadoExtensao,setResultadoExtensao]=useState(null); // {series, criadas}
 
-  // Diagnóstico: mostra o que foi encontrado sem criar nada
-  const diagnosticarSeries=()=>{
-    const hoje=new Date().toISOString().slice(0,10);
-    const addMonths=(dateStr,n)=>{const d=new Date(dateStr+"T12:00:00Z");d.setUTCMonth(d.getUTCMonth()+n);return d.toISOString().slice(0,10);};
-    const totalReservas=reservas.length;
-    const comSerieId=reservas.filter(r=>r.serieId);
-    const semSerieId=reservas.filter(r=>!r.serieId&&(r.recorrencia==="semanal"||r.recorrencia==="quinzenal"));
-    const recorrentes=comSerieId.filter(r=>r.recorrencia==="semanal"||r.recorrencia==="quinzenal");
-    const porSerie={};
-    for(const r of recorrentes){if(!porSerie[r.serieId])porSerie[r.serieId]=[];porSerie[r.serieId].push(r);}
-    let linhas=[
-      `Total de reservas no estado: ${totalReservas}`,
-      `Com serieId: ${comSerieId.length}`,
-      `Semanal/quinzenal SEM serieId: ${semSerieId.length}`,
-      `Semanal/quinzenal COM serieId: ${recorrentes.length}`,
-      `Séries distintas encontradas: ${Object.keys(porSerie).length}`,
-      ``,
-      `Detalhe por série:`,
-    ];
-    for(const[sid,ocs]of Object.entries(porSerie)){
-      const sorted=ocs.sort((a,b)=>a.date.localeCompare(b.date));
-      const p=sorted[0];const u=sorted[sorted.length-1];
-      const serieInicio=p.serieInicio||p.date;
-      const limite=addMonths(serieInicio,24);
-      const temFut=sorted.some(r=>r.date>=hoje);
-      linhas.push(`• ${p.recorrencia} | ${p.sala} | ${p.horaInicio}-${p.horaFim} | ${p.userName||"?"}`);
-      linhas.push(`  Ocorrências: ${sorted.length} | ${p.date} → ${u.date}`);
-      linhas.push(`  Limite 24m: ${limite} | tem futuras: ${temFut} | já ok: ${u.date>=limite}`);
-    }
-    if(semSerieId.length>0){
-      linhas.push(`\nSemanal/quinzenal sem serieId (não serão estendidas):`);
-      const grupos={};
-      for(const r of semSerieId){const k=`${r.recorrencia}|${r.sala}|${r.horaInicio}|${r.userId}`;if(!grupos[k])grupos[k]=[];grupos[k].push(r);}
-      for(const[k,rs]of Object.entries(grupos)){
-        const s=rs.sort((a,b)=>a.date.localeCompare(b.date));
-        linhas.push(`• ${k} | ${s.length} ocorrências | ${s[0].date}→${s[s.length-1].date}`);
-      }
-    }
-    alert(linhas.join("\n"));
-  };
-
   // Estende séries semanais e quinzenais para 24 meses a partir do início de cada série
   const estenderSeries=async()=>{
     if(!window.confirm("Isso vai completar todas as séries semanais e quinzenais ativas para 24 meses.\n\nDeseja continuar?"))return;
@@ -2253,16 +2240,15 @@ function ProfissionaisView({users,setUsers,reservas,setReservas}){
           <div style={{flex:1,minWidth:0}}>
             <div style={{fontSize:13,fontWeight:700,color:C.text}}>🔄 Estender séries recorrentes</div>
             <div style={{fontSize:12,color:C.textMid,marginTop:2}}>Garante que todas as séries semanais e quinzenais ativas vão até 24 meses a partir do início.</div>
-            {resultadoExtensao&&<div style={{fontSize:12,color:C.success,marginTop:4,fontWeight:600}}>✅ {resultadoExtensao.series} série(s) estendida(s) · {resultadoExtensao.criadas} nova(s) reserva(s) criada(s)</div>}
+            {resultadoExtensao&&(
+              resultadoExtensao.criadas===0
+                ?<div style={{fontSize:12,color:C.textMid,marginTop:4}}>✅ Todas as séries já estão com 24 meses garantidos.</div>
+                :<div style={{fontSize:12,color:C.success,marginTop:4,fontWeight:600}}>✅ {resultadoExtensao.criadas} horário(s) garantido(s) em {resultadoExtensao.series} série(s).</div>
+            )}
           </div>
-          <div style={{display:"flex",flexDirection:"column",gap:6,flexShrink:0}}>
-            <Btn onClick={estenderSeries} disabled={estendendo}>
-              {estendendo?"Processando...":"Estender agora"}
-            </Btn>
-            <Btn variant="secondary" onClick={diagnosticarSeries} disabled={estendendo} style={{fontSize:11}}>
-              🔍 Diagnóstico
-            </Btn>
-          </div>
+          <Btn onClick={estenderSeries} disabled={estendendo} style={{flexShrink:0}}>
+            {estendendo?"Processando...":"Estender agora"}
+          </Btn>
         </div>
       </Card>
 
