@@ -49,6 +49,8 @@ const calcHoras=(ini,fim)=>{const[h1,m1]=ini.split(":").map(Number),[h2,m2]=fim.
 const horaParaMin=h=>{const[hh,mm]=h.split(":").map(Number);return hh*60+mm;};
 const nomeAbrev=(n="")=>{const p=n.trim().split(/\s+/);if(p.length<=1)return n;return p[0]+" "+p[p.length-1];};
 const conflito=(reservas,nova,excludeIds=[])=>reservas.some(r=>!excludeIds.includes(r.id)&&r.date===nova.date&&r.sala===nova.sala&&horaParaMin(r.horaInicio)<horaParaMin(nova.horaFim)&&horaParaMin(r.horaFim)>horaParaMin(nova.horaInicio));
+// Retorna a reserva conflitante com mais detalhes (para exibir mensagem clara ao usuário)
+const conflitoDetalhe=(reservas,nova,excludeIds=[])=>reservas.find(r=>!excludeIds.includes(r.id)&&r.date===nova.date&&r.sala===nova.sala&&horaParaMin(r.horaInicio)<horaParaMin(nova.horaFim)&&horaParaMin(r.horaFim)>horaParaMin(nova.horaInicio))||null;
 const addDays=(dateStr,days)=>{const d=new Date(dateStr+"T12:00:00");d.setDate(d.getDate()+days);return d.toISOString().slice(0,10);};
 const addMonths=(dateStr,months)=>{const d=new Date(dateStr+"T12:00:00");d.setMonth(d.getMonth()+months);return d.toISOString().slice(0,10);};
 
@@ -380,7 +382,8 @@ function ModalReserva({onClose,onSave,reservas,config,userProfile,editando,inici
     };
     if(!isEdit){
       const nova={date:data,sala,horaInicio,horaFim};
-      if(conflito(reservas,nova,[]))return setErro("Já existe uma reserva nessa sala nesse horário.");
+      const c=conflitoDetalhe(reservas,nova,[]);
+      if(c)return setErro(`Conflito: ${c.userName||"outro profissional"} já tem reserva nessa sala em ${fmt(c.date)} das ${c.horaInicio} às ${c.horaFim}.`);
     }
     let dataFimCustom=null;
     if(!editandoSomente&&recorrencia!=="unica"){
@@ -945,15 +948,21 @@ function AgendaView({reservas,setReservas,users,userProfile,config,isManager}){
           await Promise.all(futuras.map(r=>deleteDoc(doc(db,"reservas",r.id))));
           setReservas(prev=>prev.filter(r=>!(r.serieId===editando.serieId&&r.id!==editando.id&&r.date>=geradas[0].date)));
         }
-        const serieId=uid();const dataFim=addMonths(geradas[0].date,6);
-        let dataAtual=addDays(geradas[0].date,geradas[0].recorrencia==="semanal"?7:14);
+        const serieId=uid();
+        // Mantém 24 meses igual ao cadastro original (não apenas 6 meses)
+        const semFimOriginal=editando.semFim!==false; // se a série original era "contínua"
+        const dataFimOriginal=editando.serieFim;
+        const dataFim=semFimOriginal?addMonths(geradas[0].date,24):(dataFimOriginal||addMonths(geradas[0].date,24));
+        const intervalo=geradas[0].recorrencia==="quinzenal"?14:geradas[0].recorrencia==="mensal_rec"?null:7;
+        let dataAtual=intervalo?addDays(geradas[0].date,intervalo):addMonths(geradas[0].date,1);
         while(dataAtual<=dataFim){
-          const novaRes=cleanObj({...geradas[0],id:uid(),date:dataAtual,serieId,serieInicio:geradas[0].date,serieFim:dataFim,excecao:undefined});
-          if(!conflito(reservas,{date:dataAtual,sala:novaRes.sala,horaInicio:novaRes.horaInicio,horaFim:novaRes.horaFim},[])){
+          const novaRes=cleanObj({...geradas[0],id:uid(),date:dataAtual,serieId,serieInicio:geradas[0].date,serieFim:dataFim,semFim:semFimOriginal,excecao:undefined});
+          const conflitante=conflitoDetalhe(reservas,{date:dataAtual,sala:novaRes.sala,horaInicio:novaRes.horaInicio,horaFim:novaRes.horaFim},[]);
+          if(!conflitante){
             await setDoc(doc(db,"reservas",novaRes.id),novaRes);
             setReservas(prev=>[...prev,novaRes]);
           }
-          dataAtual=geradas[0].recorrencia==="semanal"?addDays(dataAtual,7):addDays(dataAtual,14);
+          dataAtual=intervalo?addDays(dataAtual,intervalo):addMonths(dataAtual,1);
         }
       }
     } else {
@@ -1009,34 +1018,30 @@ function AgendaView({reservas,setReservas,users,userProfile,config,isManager}){
   const confirmarExcluir=async(opcao)=>{
     const r=excluindo;let ids=[];
     if(opcao==="somente"){
+      // Reserva única: só apaga se não estiver paga
+      if(r.pago){alert("Esta reserva já foi paga e não pode ser excluída.");setExcluindo(null);return;}
       ids=[r.id];
     } else if(opcao==="proximos"){
       if(r.serieId){
-        // tem serieId - filtra pela série
-        ids=reservas.filter(x=>x.serieId===r.serieId&&x.date>=r.date).map(x=>x.id);
+        ids=reservas.filter(x=>x.serieId===r.serieId&&x.date>=r.date&&!x.pago).map(x=>x.id);
       } else {
-        // sem serieId - filtra por mesmo profissional + sala + horário + datas futuras
         ids=reservas.filter(x=>
-          x.userId===r.userId&&
-          x.sala===r.sala&&
-          x.horaInicio===r.horaInicio&&
-          x.horaFim===r.horaFim&&
-          x.date>=r.date
+          x.userId===r.userId&&x.sala===r.sala&&x.horaInicio===r.horaInicio&&x.horaFim===r.horaFim&&x.date>=r.date&&!x.pago
         ).map(x=>x.id);
       }
     } else {
-      // todos
+      // "Apagar todas": NUNCA apaga reservas pagas — histórico financeiro é protegido
       if(r.serieId){
-        ids=reservas.filter(x=>x.serieId===r.serieId).map(x=>x.id);
+        ids=reservas.filter(x=>x.serieId===r.serieId&&!x.pago).map(x=>x.id);
       } else {
         ids=reservas.filter(x=>
-          x.userId===r.userId&&
-          x.sala===r.sala&&
-          x.horaInicio===r.horaInicio&&
-          x.horaFim===r.horaFim
+          x.userId===r.userId&&x.sala===r.sala&&x.horaInicio===r.horaInicio&&x.horaFim===r.horaFim&&!x.pago
         ).map(x=>x.id);
       }
+      const pagas=reservas.filter(x=>(r.serieId?x.serieId===r.serieId:(x.userId===r.userId&&x.sala===r.sala&&x.horaInicio===r.horaInicio&&x.horaFim===r.horaFim))&&x.pago).length;
+      if(pagas>0)alert(`${pagas} reserva(s) já paga(s) foram mantidas no histórico financeiro.`);
     }
+    if(ids.length===0){setExcluindo(null);return;}
     // Apaga tudo em paralelo
     await Promise.all(ids.map(id=>deleteDoc(doc(db,"reservas",id))));
     setReservas(prev=>prev.filter(r=>!ids.includes(r.id)));
@@ -1900,19 +1905,42 @@ function ProfissionaisView({users,setUsers,reservas,setReservas}){
     const{manter,remover}=modalDuplic;
     const uidManter=manter.uid||manter.id;
     const uidRemover=remover.uid||remover.id;
-    // Atualiza reservas do UID removido para apontar para o UID mantido
     const resDoRemovido=reservas.filter(r=>r.userId===uidRemover);
-    for(const r of resDoRemovido){
-      const atualizado=Object.fromEntries(Object.entries({...r,userId:uidManter,userName:manter.nome,userColor:manter.color||"#4A7C4E"}).filter(([,v])=>v!==undefined));
-      await setDoc(doc(db,"reservas",r.id),atualizado);
+    const resDoMantido=reservas.filter(r=>r.userId===uidManter);
+    // Verifica conflitos antes de migrar: reserva do removido no mesmo slot do mantido
+    const conflitos=resDoRemovido.filter(r=>
+      resDoMantido.some(m=>m.date===r.date&&m.sala===r.sala&&horaParaMin(m.horaInicio)<horaParaMin(r.horaFim)&&horaParaMin(m.horaFim)>horaParaMin(r.horaInicio))
+    );
+    if(conflitos.length>0){
+      const exemplos=conflitos.slice(0,3).map(r=>`${fmt(r.date)} ${r.horaInicio}-${r.horaFim}`).join(", ");
+      const ok=window.confirm(`⚠️ Foram encontrados ${conflitos.length} conflito(s) de horário entre os dois perfis (ex: ${exemplos}). As reservas conflitantes do perfil removido serão IGNORADAS e mantidas apenas as do perfil que ficará. Deseja continuar?`);
+      if(!ok){setMerging(false);return;}
     }
-    setReservas(prev=>prev.map(r=>r.userId===uidRemover?{...r,userId:uidManter,userName:manter.nome,userColor:manter.color||"#4A7C4E"}:r));
+    // Migra reservas sem conflito
+    let migradas=0;
+    let ignoradas=0;
+    for(const r of resDoRemovido){
+      const temConflito=resDoMantido.some(m=>m.date===r.date&&m.sala===r.sala&&horaParaMin(m.horaInicio)<horaParaMin(r.horaFim)&&horaParaMin(m.horaFim)>horaParaMin(r.horaInicio));
+      if(temConflito){
+        // Conflito: deleta a reserva duplicada em vez de migrar
+        await deleteDoc(doc(db,"reservas",r.id));
+        ignoradas++;
+      } else {
+        const atualizado=Object.fromEntries(Object.entries({...r,userId:uidManter,userName:manter.nome,userColor:manter.color||"#4A7C4E"}).filter(([,v])=>v!==undefined));
+        await setDoc(doc(db,"reservas",r.id),atualizado);
+        migradas++;
+      }
+    }
+    setReservas(prev=>prev
+      .filter(r=>!(r.userId===uidRemover&&resDoMantido.some(m=>m.date===r.date&&m.sala===r.sala&&horaParaMin(m.horaInicio)<horaParaMin(r.horaFim)&&horaParaMin(m.horaFim)>horaParaMin(r.horaInicio))))
+      .map(r=>r.userId===uidRemover?{...r,userId:uidManter,userName:manter.nome,userColor:manter.color||"#4A7C4E"}:r)
+    );
     // Deleta o documento de usuário duplicado
     await deleteDoc(doc(db,"users",uidRemover));
     setUsers(prev=>prev.filter(u=>(u.uid||u.id)!==uidRemover));
     setMerging(false);
     setModalDuplic(null);
-    alert(`Pronto! ${resDoRemovido.length} reserva(s) migrada(s). Perfil duplicado removido.`);
+    alert(`Pronto! ${migradas} reserva(s) migrada(s).${ignoradas>0?` ${ignoradas} reserva(s) com conflito de horário foram removidas.`:""} Perfil duplicado excluído.`);
   };
 
   return(
