@@ -1163,8 +1163,11 @@ function AgendaView({reservas,setReservas,users,userProfile,config,isManager}){
       if(ids.length===0){alert("Nenhuma reserva encontrada para excluir. As reservas desta série podem já ter sido excluídas ou todas estão pagas.");setExcluindo(null);return;}
     }
     if(ids.length===0){alert("Nenhuma reserva encontrada para excluir.");setExcluindo(null);return;}
-    // Apaga tudo em paralelo
-    await Promise.all(ids.map(id=>deleteDoc(doc(db,"reservas",id))));
+    // Apaga em lotes de 10 para não sobrecarregar o Firebase
+    for(let i=0;i<ids.length;i+=10){
+      const lote=ids.slice(i,i+10);
+      await Promise.all(lote.map(id=>deleteDoc(doc(db,"reservas",id))));
+    }
     setReservas(prev=>prev.filter(r=>!ids.includes(r.id)));
     setExcluindo(null);
   };
