@@ -59,8 +59,8 @@ const gerarRecorrentes=(base,recorrencia,dataFimCustom)=>{
   const resultados=[];
   const serieId=uid();
   let dataAtual=base.date;
-  // Se não tem data fim, usa 2 anos (reserva contínua)
-  const dataFim=dataFimCustom||addMonths(base.date,24);
+  // Se não tem data fim, usa 6 meses (renovável via botão estender)
+  const dataFim=dataFimCustom||addMonths(base.date,6);
   let i=0;
   while(dataAtual<=dataFim&&i<500){
     resultados.push({...base,id:uid(),date:dataAtual,serieId,recorrencia,serieInicio:base.date,serieFim:dataFim,semFim:!dataFimCustom});
@@ -2060,10 +2060,31 @@ function ProfissionaisView({users,setUsers,reservas,setReservas}){
   const[merging,setMerging]=useState(false);
   const[estendendo,setEstendendo]=useState(false);
   const[resultadoExtensao,setResultadoExtensao]=useState(null); // {series, criadas}
+  const[limpando,setLimpando]=useState(false);
 
-  // Estende séries semanais e quinzenais para 24 meses a partir do início de cada série
+  // Limpa todas as reservas de janeiro/2027 em diante (manutenção de emergência)
+  const limparReservasFuturas=async()=>{
+    const corte="2027-01-01";
+    const paraApagar=reservas.filter(r=>r.date>=corte&&!r.pago);
+    if(paraApagar.length===0){alert("Nenhuma reserva não-paga encontrada a partir de janeiro de 2027.");return;}
+    if(!window.confirm(`Isso vai apagar ${paraApagar.length} reservas a partir de ${corte} (somente não-pagas).\n\nAs reservas de dezembro serão mantidas.\n\nDeseja continuar?`))return;
+    setLimpando(true);
+    try{
+      const ids=paraApagar.map(r=>r.id);
+      for(let i=0;i<ids.length;i+=500){
+        const batch=writeBatch(db);
+        ids.slice(i,i+500).forEach(id=>batch.delete(doc(db,"reservas",id)));
+        await batch.commit();
+      }
+      setReservas(prev=>prev.filter(r=>!ids.includes(r.id)));
+      alert(`✅ ${ids.length} reservas apagadas. Agora clique em "Estender agora" para recriar as séries por 6 meses.`);
+    }catch(e){alert("Erro: "+e.message);}
+    setLimpando(false);
+  };
+
+  // Estende séries semanais e quinzenais para 6 meses a partir do início de cada série
   const estenderSeries=async()=>{
-    if(!window.confirm("Isso vai completar todas as séries semanais e quinzenais ativas para 24 meses.\n\nDeseja continuar?"))return;
+    if(!window.confirm("Isso vai completar todas as séries semanais e quinzenais ativas para 6 meses.\n\nDeseja continuar?"))return;
     setEstendendo(true);
     setResultadoExtensao(null);
     try{
@@ -2099,7 +2120,7 @@ function ProfissionaisView({users,setUsers,reservas,setReservas}){
         const temFuturas=sorted.some(r=>r.date>=hoje);
         if(!temFuturas)continue;
         const serieInicio=primeira.serieInicio||primeira.date;
-        const dataLimite=addMonths(serieInicio,24);
+        const dataLimite=addMonths(serieInicio,6);
         if(ultima.date>=dataLimite)continue; // já ok
         const datasExistentes=new Set(sorted.map(r=>r.date));
         const intervalo=primeira.recorrencia==="quinzenal"?14:7;
@@ -2256,15 +2277,24 @@ function ProfissionaisView({users,setUsers,reservas,setReservas}){
         <div style={{display:"flex",alignItems:"center",gap:12,flexWrap:"wrap"}}>
           <div style={{flex:1,minWidth:0}}>
             <div style={{fontSize:13,fontWeight:700,color:C.text}}>🔄 Estender séries recorrentes</div>
-            <div style={{fontSize:12,color:C.textMid,marginTop:2}}>Garante que todas as séries semanais e quinzenais ativas vão até 24 meses a partir do início.</div>
+            <div style={{fontSize:12,color:C.textMid,marginTop:2}}>Garante que todas as séries semanais e quinzenais ativas vão até 6 meses a partir do início.</div>
             {resultadoExtensao&&(
               resultadoExtensao.criadas===0
-                ?<div style={{fontSize:12,color:C.textMid,marginTop:4}}>✅ Todas as séries já estão com 24 meses garantidos.</div>
+                ?<div style={{fontSize:12,color:C.textMid,marginTop:4}}>✅ Todas as séries já estão com 6 meses garantidos.</div>
                 :<div style={{fontSize:12,color:C.success,marginTop:4,fontWeight:600}}>✅ {resultadoExtensao.criadas} horário(s) garantido(s) em {resultadoExtensao.series} série(s).</div>
             )}
           </div>
           <Btn onClick={estenderSeries} disabled={estendendo} style={{flexShrink:0}}>
             {estendendo?"Processando...":"Estender agora"}
+          </Btn>
+        </div>
+        <div style={{borderTop:`1px solid ${C.accent}33`,marginTop:12,paddingTop:12,display:"flex",alignItems:"center",gap:12,flexWrap:"wrap"}}>
+          <div style={{flex:1,minWidth:0}}>
+            <div style={{fontSize:13,fontWeight:700,color:C.danger}}>🗑️ Limpar reservas futuras (manutenção)</div>
+            <div style={{fontSize:12,color:C.textMid,marginTop:2}}>Apaga todas as reservas não-pagas de janeiro de 2027 em diante. Use antes de "Estender agora" para recriar com 6 meses.</div>
+          </div>
+          <Btn variant="danger" onClick={limparReservasFuturas} disabled={limpando} style={{flexShrink:0}}>
+            {limpando?"Limpando...":"Limpar jan/2027+"}
           </Btn>
         </div>
       </Card>
