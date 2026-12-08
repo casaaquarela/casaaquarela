@@ -1125,6 +1125,8 @@ function AgendaView({reservas,setReservas,users,userProfile,config,isManager}){
 
   const confirmarExcluir=async(opcao)=>{
     const r=excluindo;let ids=[];
+    // Função auxiliar para encontrar reservas da mesma série por padrão (sem serieId)
+    const mesmoGrupo=(x)=>x.userId===r.userId&&x.sala===r.sala&&x.horaInicio===r.horaInicio&&x.horaFim===r.horaFim;
     if(opcao==="somente"){
       // Reserva única: só apaga se não estiver paga
       if(r.pago){alert("Esta reserva já foi paga e não pode ser excluída.");setExcluindo(null);return;}
@@ -1133,23 +1135,23 @@ function AgendaView({reservas,setReservas,users,userProfile,config,isManager}){
       if(r.serieId){
         ids=reservas.filter(x=>x.serieId===r.serieId&&x.date>=r.date&&!x.pago).map(x=>x.id);
       } else {
-        ids=reservas.filter(x=>
-          x.userId===r.userId&&x.sala===r.sala&&x.horaInicio===r.horaInicio&&x.horaFim===r.horaFim&&x.date>=r.date&&!x.pago
-        ).map(x=>x.id);
+        ids=reservas.filter(x=>mesmoGrupo(x)&&x.date>=r.date&&!x.pago).map(x=>x.id);
       }
+      // Garantir que a própria reserva está incluída (mesmo se pago=true por engano)
+      if(!ids.includes(r.id)&&!r.pago)ids=[r.id,...ids];
+      if(ids.length===0){alert("Nenhuma reserva encontrada para excluir. Verifique se já foram todas excluídas ou pagas.");setExcluindo(null);return;}
     } else {
       // "Apagar todas": NUNCA apaga reservas pagas — histórico financeiro é protegido
       if(r.serieId){
         ids=reservas.filter(x=>x.serieId===r.serieId&&!x.pago).map(x=>x.id);
       } else {
-        ids=reservas.filter(x=>
-          x.userId===r.userId&&x.sala===r.sala&&x.horaInicio===r.horaInicio&&x.horaFim===r.horaFim&&!x.pago
-        ).map(x=>x.id);
+        ids=reservas.filter(x=>mesmoGrupo(x)&&!x.pago).map(x=>x.id);
       }
-      const pagas=reservas.filter(x=>(r.serieId?x.serieId===r.serieId:(x.userId===r.userId&&x.sala===r.sala&&x.horaInicio===r.horaInicio&&x.horaFim===r.horaFim))&&x.pago).length;
+      const pagas=reservas.filter(x=>(r.serieId?x.serieId===r.serieId:mesmoGrupo(x))&&x.pago).length;
       if(pagas>0)alert(`${pagas} reserva(s) já paga(s) foram mantidas no histórico financeiro.`);
+      if(ids.length===0){alert("Nenhuma reserva encontrada para excluir. As reservas desta série podem já ter sido excluídas ou todas estão pagas.");setExcluindo(null);return;}
     }
-    if(ids.length===0){setExcluindo(null);return;}
+    if(ids.length===0){alert("Nenhuma reserva encontrada para excluir.");setExcluindo(null);return;}
     // Apaga tudo em paralelo
     await Promise.all(ids.map(id=>deleteDoc(doc(db,"reservas",id))));
     setReservas(prev=>prev.filter(r=>!ids.includes(r.id)));
