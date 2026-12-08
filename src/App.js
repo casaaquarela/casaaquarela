@@ -289,8 +289,19 @@ function LoginScreen({onLogin}){
 
 function ModalExcluir({reserva,onClose,onConfirm}){
   const[opcao,setOpcao]=useState("somente");
+  const[loading,setLoading]=useState(false);
   // Tem série se tem serieId OU se tem recorrência definida (reservas antigas sem serieId)
   const temSerie=!!(reserva.serieId&&reserva.serieId!=="null")||(!!reserva.recorrencia&&reserva.recorrencia!=="unica");
+  const handleExcluir=async()=>{
+    if(loading)return;
+    setLoading(true);
+    try{
+      await onConfirm(opcao);
+    }catch(e){
+      alert("Erro ao excluir: "+e.message);
+      setLoading(false);
+    }
+  };
   return(
     <Modal title="Excluir reserva" onClose={onClose}>
       {temSerie&&(
@@ -307,7 +318,7 @@ function ModalExcluir({reserva,onClose,onConfirm}){
       {!temSerie&&<p style={{color:C.textMid,fontSize:14,marginBottom:16}}>Confirma a exclusão desta reserva?</p>}
       <div style={{display:"flex",gap:10,justifyContent:"flex-end"}}>
         <Btn variant="secondary" onClick={onClose}>Cancelar</Btn>
-        <Btn variant="danger" onClick={()=>onConfirm(opcao)}>Excluir</Btn>
+        <Btn variant="danger" onClick={handleExcluir} disabled={loading}>{loading?"Excluindo...":"Excluir"}</Btn>
       </div>
     </Modal>
   );
