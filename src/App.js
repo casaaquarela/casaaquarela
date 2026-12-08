@@ -404,135 +404,215 @@ function ModalReserva({onClose,onSave,reservas,config,userProfile,editando,inici
   const tarifaAvulsa=recorrencia==="semanal"?fmtR(config.valorHoraFixa||33)+"/h (fixa)":recorrencia==="parceria"?fmtR(config.valorParceria||50)+"/h (parceria)":recorrencia==="quinzenal"?fmtR(config.valorHoraQuinzenal||38)+"/h":fmtR(config.valorHoraAvulsa||38)+"/h";
   const modoBtn=(m,label,sub)=>(<button onClick={()=>setModo(m)} style={{flex:1,padding:"10px 8px",border:`2px solid ${modo===m?C.accent:C.border}`,borderRadius:10,background:modo===m?C.accentLight:C.white,cursor:"pointer",fontFamily:"inherit"}}><div style={{fontWeight:700,fontSize:13,color:modo===m?C.accent:C.text}}>{label}</div><div style={{fontSize:11,color:C.muted,marginTop:2}}>{m==="avulsa"?tarifaAvulsa:sub}</div></button>);
 
-  return(
-    <Modal title={isEdit?"Editar Reserva":"Nova Reserva"} onClose={onClose}>
-      <div style={{marginBottom:14}}>
-        <label style={{display:"block",fontSize:12,color:C.textMid,marginBottom:8,fontWeight:600}}>Sala</label>
-        <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
-          {salas.map(s=>(
-            <button key={s.id}
-              onClick={s.bloqueada?()=>alert("🚧 A Sala 3 está temporariamente bloqueada para novas reservas.\n\nAguarde novas orientações da gestão."):()=>setSala(s.id)}
-              style={{flex:1,minWidth:80,padding:"10px",border:`2px solid ${sala===s.id?s.cor:C.border}`,borderRadius:10,background:s.bloqueada?"#f0f0f0":sala===s.id?s.corLight:C.white,cursor:s.bloqueada?"not-allowed":"pointer",fontFamily:"inherit",fontWeight:700,color:s.bloqueada?C.muted:sala===s.id?s.cor:C.textMid,fontSize:14,opacity:s.bloqueada?0.6:1,position:"relative"}}>
-              {s.label}
-              {s.bloqueada&&<div style={{fontSize:9,color:C.muted,fontWeight:500,marginTop:2}}>Em reforma</div>}
-            </button>
-          ))}
-        </div>
+  // Wizard: passo atual (edição usa fluxo simples direto)
+  const[passo,setPasso]=useState(1);
+  // Passos: 1=Sala+Modalidade, 2=Recorrência+Tipo+Duração, 3=Profissional(gestor)
+  const totalPassos=isManager?3:2;
+
+  const avancar=()=>{
+    setErro("");
+    if(passo===1){
+      if(!sala)return setErro("Selecione uma sala.");
+      setPasso(2);
+    } else if(passo===2){
+      setPasso(3);
+    }
+  };
+  const voltar=()=>{setErro("");setPasso(p=>p-1);};
+
+  // Indicador de passos
+  const StepDot=({n})=>(
+    <div style={{display:"flex",alignItems:"center",gap:4}}>
+      <div style={{width:24,height:24,borderRadius:"50%",background:passo>=n?C.accent:C.border,color:passo>=n?"#fff":C.muted,fontSize:12,fontWeight:800,display:"flex",alignItems:"center",justifyContent:"center"}}>{n}</div>
+      {n<totalPassos&&<div style={{width:24,height:2,background:passo>n?C.accent:C.border,borderRadius:2}}/>}
+    </div>
+  );
+
+  // Cabeçalho com data e hora fixas (só na criação)
+  const cabecalho=!isEdit&&(
+    <div style={{background:C.accentLight,border:`1px solid ${C.accent}33`,borderRadius:10,padding:"10px 14px",marginBottom:16,display:"flex",alignItems:"center",gap:10}}>
+      <span style={{fontSize:18}}>📅</span>
+      <div>
+        <div style={{fontSize:13,fontWeight:800,color:C.accent}}>{fmt(data)}</div>
+        <div style={{fontSize:12,color:C.textMid,fontWeight:600}}>{hIni} – {hFim} · 1 hora</div>
       </div>
-      <div style={{marginBottom:14}}>
-        <label style={{display:"block",fontSize:12,color:C.textMid,marginBottom:8,fontWeight:600}}>Modalidade</label>
-        <div style={{display:"flex",gap:8}}>
-          {[["presencial","🏢 Presencial"],["online","💻 Online"]].map(([v,l])=>(<button key={v} onClick={()=>setModalidade(v)} style={{flex:1,padding:"9px",border:`2px solid ${modalidade===v?C.accent:C.border}`,borderRadius:10,background:modalidade===v?C.accentLight:C.white,cursor:"pointer",fontFamily:"inherit",fontWeight:700,color:modalidade===v?C.accent:C.textMid,fontSize:13}}>{l}</button>))}
-        </div>
-      </div>
-      <>
-        <div style={{marginBottom:16}}>
-          <label style={{display:"block",fontSize:12,color:C.textMid,marginBottom:8,fontWeight:600}}>Tipo de reserva</label>
-          <div style={{display:"flex",gap:8}}>{modoBtn("avulsa","Hora Avulsa",fmtR(config.valorHoraAvulsa)+"/h")}{modoBtn("periodo","Período","valor por período")}</div>
+    </div>
+  );
+
+  if(isEdit){
+    // Edição: fluxo simples, sem wizard
+    return(
+      <Modal title="Editar Reserva" onClose={onClose}>
+        {editandoSomente&&(
+          <div style={{background:C.accentLight,border:`1px solid ${C.accent}44`,borderRadius:10,padding:"12px 14px",marginBottom:14}}>
+            <div style={{fontWeight:700,color:C.accent,fontSize:14,marginBottom:4}}>✏️ Edição pontual — somente este horário</div>
+            <div style={{fontSize:12,color:C.textMid}}>O valor ({fmtR(editando.valor||0)}) e a recorrência da série não serão alterados. Somente data, horário e sala mudam nesta ocorrência específica.</div>
+          </div>
+        )}
+        <div style={{marginBottom:14}}>
+          <label style={{display:"block",fontSize:12,color:C.textMid,marginBottom:8,fontWeight:600}}>Sala</label>
+          <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+            {salas.map(s=>(<button key={s.id} onClick={s.bloqueada?()=>alert("🚧 Sala 3 bloqueada."):()=>setSala(s.id)} style={{flex:1,minWidth:80,padding:"10px",border:`2px solid ${sala===s.id?s.cor:C.border}`,borderRadius:10,background:s.bloqueada?"#f0f0f0":sala===s.id?s.corLight:C.white,cursor:s.bloqueada?"not-allowed":"pointer",fontFamily:"inherit",fontWeight:700,color:s.bloqueada?C.muted:sala===s.id?s.cor:C.textMid,fontSize:14,opacity:s.bloqueada?0.6:1}}>{s.label}{s.bloqueada&&<div style={{fontSize:9,color:C.muted,fontWeight:500,marginTop:2}}>Em reforma</div>}</button>))}
+          </div>
         </div>
         <Field label="Data" type="date" value={data} onChange={setData}/>
         {modo==="avulsa"&&(
           <div>
-            <Field label="Início (fim automático: +1 hora)" value={hIni} onChange={v=>{
-              setHIni(v);
-              // Calcula fim automaticamente: +1 hora
-              const[hh,mm]=v.split(":").map(Number);
-              const fimH=hh+1;
-              if(fimH<=23) setHFim(String(fimH).padStart(2,"0")+":"+String(mm).padStart(2,"0"));
-            }} options={horaOptions}/>
+            <Field label="Início" value={hIni} onChange={v=>{setHIni(v);const[hh,mm]=v.split(":").map(Number);const fH=hh+1;if(fH<=23)setHFim(String(fH).padStart(2,"0")+":"+String(mm).padStart(2,"0"));}} options={horaOptions}/>
             <div style={{background:C.accentLight,border:`1px solid ${C.accent}33`,borderRadius:8,padding:"8px 14px",fontSize:13,color:C.textMid,marginTop:-8,marginBottom:14}}>
-              Horário: <strong style={{color:C.accent}}>{hIni} – {hFim}</strong> (1 hora)
+              <strong style={{color:C.accent}}>{hIni} – {hFim}</strong>
             </div>
           </div>
         )}
         {modo==="periodo"&&(<div style={{marginBottom:14}}>
           <label style={{display:"block",fontSize:12,color:C.textMid,marginBottom:8,fontWeight:600}}>Período</label>
-          <div style={{display:"flex",gap:8}}>{Object.entries(periodos).map(([k,p])=>(<button key={k} onClick={()=>setPeriodo(k)} style={{flex:1,padding:"10px 8px",border:`2px solid ${periodo===k?C.accent:C.border}`,borderRadius:10,background:periodo===k?C.accentLight:C.white,cursor:"pointer",fontFamily:"inherit"}}><div style={{fontWeight:700,fontSize:13,color:periodo===k?C.accent:C.text}}>{p.label}</div><div style={{fontSize:11,color:C.muted,marginTop:2}}>{p.inicio}–{p.fim}</div><div style={{fontSize:12,color:periodo===k?C.accent:C.textMid,fontWeight:600,marginTop:2}}>{fmtR(p.valor)}</div></button>))}</div>
+          <div style={{display:"flex",gap:8}}>{Object.entries(periodos).map(([k,p])=>(<button key={k} onClick={()=>setPeriodo(k)} style={{flex:1,padding:"10px 8px",border:`2px solid ${periodo===k?C.accent:C.border}`,borderRadius:10,background:periodo===k?C.accentLight:C.white,cursor:"pointer",fontFamily:"inherit"}}><div style={{fontWeight:700,fontSize:13,color:periodo===k?C.accent:C.text}}>{p.label}</div><div style={{fontSize:11,color:C.muted,marginTop:2}}>{p.inicio}–{p.fim}</div></button>))}</div>
         </div>)}
-        <div style={{marginBottom:14}}>
-          <label style={{display:"block",fontSize:12,color:C.textMid,marginBottom:8,fontWeight:600}}>
-            Recorrência <span style={{color:C.danger}}>*</span>
-          </label>
-          <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
-            {[
-              {value:"unica",label:"Avulsa"},
-              {value:"semanal",label:"Semanal"},
-              {value:"quinzenal",label:"Quinzenal"},
-              {value:"parceria",label:"Parceria"},
-            ].map(op=>(
-              <button key={op.value} onClick={()=>{
-                if(op.value==="parceria"){
-                  if(window.confirm("Você confirma que se enquadra no tipo de sublocação por Parceria?\n\nEste tipo é exclusivo para profissionais com acordo especial com a Casa Aquarela.")){
-                    setRecorrencia(op.value);
-                  }
-                } else {
-                  setRecorrencia(op.value);
-                }
-              }}
-                style={{flex:"1 1 80px",padding:"10px 8px",border:`2px solid ${recorrencia===op.value?(op.value==="parceria"?C.fixo:C.accent):C.border}`,borderRadius:10,background:recorrencia===op.value?(op.value==="parceria"?C.fixoLight:C.accentLight):C.white,cursor:"pointer",fontFamily:"inherit",fontWeight:700,fontSize:13,color:recorrencia===op.value?(op.value==="parceria"?C.fixo:C.accent):C.textMid,transition:"all 0.12s"}}>
-                {op.label}
-              </button>
-            ))}
-          </div>
-          {isEdit&&!editandoSomente&&<div style={{fontSize:11,color:C.muted,marginTop:6}}>Ao salvar, cria novas reservas recorrentes a partir desta data.</div>}
-        </div>
-        {/* Duração da série - só quando recorrente e não for edição pontual */}
-        {!editandoSomente&&recorrencia!=="unica"&&(
-          <div style={{marginBottom:14}}>
-            <label style={{display:"block",fontSize:12,color:C.textMid,marginBottom:8,fontWeight:600}}>Duração</label>
-            <div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:8}}>
-              {[["continua","Sem data fim"],["semanas","Nº de sessões"],["data","Data específica"]].map(([v,l])=>(
-                <button key={v} onClick={()=>setTipoFim(v)}
-                  style={{padding:"7px 12px",border:`2px solid ${tipoFim===v?C.accent:C.border}`,borderRadius:8,background:tipoFim===v?C.accentLight:C.white,cursor:"pointer",fontFamily:"inherit",fontWeight:600,fontSize:12,color:tipoFim===v?C.accent:C.textMid}}>
-                  {l}
+        {erro&&<div style={{background:C.dangerLight,color:C.danger,border:`1px solid ${C.danger}33`,borderRadius:8,padding:"8px 12px",fontSize:13,marginBottom:12}}>{erro}</div>}
+        <div style={{display:"flex",gap:10,justifyContent:"flex-end"}}><Btn variant="secondary" onClick={onClose}>Cancelar</Btn><Btn onClick={salvar}>Salvar</Btn></div>
+      </Modal>
+    );
+  }
+
+  // NOVA RESERVA: wizard por passos
+  return(
+    <Modal title="Nova Reserva" onClose={onClose}>
+      {/* Indicador de passos */}
+      <div style={{display:"flex",alignItems:"center",justifyContent:"center",marginBottom:20,gap:0}}>
+        {Array.from({length:totalPassos},(_,i)=><StepDot key={i+1} n={i+1}/>)}
+      </div>
+
+      {cabecalho}
+
+      {/* PASSO 1: Sala + Modalidade */}
+      {passo===1&&(
+        <>
+          <div style={{marginBottom:16}}>
+            <label style={{display:"block",fontSize:12,color:C.textMid,marginBottom:8,fontWeight:600}}>Qual sala?</label>
+            <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+              {salas.map(s=>(
+                <button key={s.id}
+                  onClick={s.bloqueada?()=>alert("🚧 A Sala 3 está temporariamente bloqueada.\n\nAguarde orientações da gestão."):()=>setSala(s.id)}
+                  style={{flex:1,minWidth:80,padding:"14px 8px",border:`2px solid ${sala===s.id?s.cor:C.border}`,borderRadius:12,background:s.bloqueada?"#f0f0f0":sala===s.id?s.corLight:C.white,cursor:s.bloqueada?"not-allowed":"pointer",fontFamily:"inherit",fontWeight:700,color:s.bloqueada?C.muted:sala===s.id?s.cor:C.textMid,fontSize:15,opacity:s.bloqueada?0.6:1}}>
+                  {s.label}
+                  {s.bloqueada&&<div style={{fontSize:9,color:C.muted,fontWeight:500,marginTop:3}}>Em reforma</div>}
                 </button>
               ))}
             </div>
-            {tipoFim==="semanas"&&(
-              <div style={{display:"flex",alignItems:"center",gap:8}}>
-                <input type="number" value={semanas} onChange={e=>setSemanas(e.target.value)} min="1" max="104"
-                  style={{width:70,background:C.surfaceAlt,border:`1px solid ${C.border}`,borderRadius:8,padding:"7px 10px",fontSize:14,fontFamily:"inherit"}}/>
-                <span style={{fontSize:13,color:C.textMid}}>sessões{semanas?` · até ${fmt(addDays(data,(parseInt(semanas)||1-1)*(recorrencia==="quinzenal"?14:7)))}`:""}</span>
+          </div>
+          <div style={{marginBottom:8}}>
+            <label style={{display:"block",fontSize:12,color:C.textMid,marginBottom:8,fontWeight:600}}>Modalidade</label>
+            <div style={{display:"flex",gap:8}}>
+              {[["presencial","🏢 Presencial"],["online","💻 Online"]].map(([v,l])=>(
+                <button key={v} onClick={()=>setModalidade(v)} style={{flex:1,padding:"12px",border:`2px solid ${modalidade===v?C.accent:C.border}`,borderRadius:12,background:modalidade===v?C.accentLight:C.white,cursor:"pointer",fontFamily:"inherit",fontWeight:700,color:modalidade===v?C.accent:C.textMid,fontSize:13}}>{l}</button>
+              ))}
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* PASSO 2: Recorrência + Tipo + Duração */}
+      {passo===2&&(
+        <>
+          <div style={{marginBottom:16}}>
+            <label style={{display:"block",fontSize:12,color:C.textMid,marginBottom:8,fontWeight:600}}>Recorrência</label>
+            <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+              {[{value:"unica",label:"Avulsa"},{value:"semanal",label:"Semanal"},{value:"quinzenal",label:"Quinzenal"},{value:"parceria",label:"Parceria"}].map(op=>(
+                <button key={op.value} onClick={()=>{
+                  if(op.value==="parceria"){
+                    if(window.confirm("Você confirma que se enquadra no tipo de sublocação por Parceria?\n\nEste tipo é exclusivo para profissionais com acordo especial com a Casa Aquarela."))setRecorrencia(op.value);
+                  } else setRecorrencia(op.value);
+                }} style={{flex:"1 1 80px",padding:"12px 8px",border:`2px solid ${recorrencia===op.value?(op.value==="parceria"?C.fixo:C.accent):C.border}`,borderRadius:12,background:recorrencia===op.value?(op.value==="parceria"?C.fixoLight:C.accentLight):C.white,cursor:"pointer",fontFamily:"inherit",fontWeight:700,fontSize:14,color:recorrencia===op.value?(op.value==="parceria"?C.fixo:C.accent):C.textMid}}>
+                  {op.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div style={{marginBottom:16}}>
+            <label style={{display:"block",fontSize:12,color:C.textMid,marginBottom:8,fontWeight:600}}>Tipo de reserva</label>
+            <div style={{display:"flex",gap:8}}>{modoBtn("avulsa","Hora Avulsa",fmtR(config.valorHoraAvulsa)+"/h")}{modoBtn("periodo","Período","valor por período")}</div>
+          </div>
+
+          {modo==="periodo"&&(<div style={{marginBottom:14}}>
+            <label style={{display:"block",fontSize:12,color:C.textMid,marginBottom:8,fontWeight:600}}>Período</label>
+            <div style={{display:"flex",gap:8}}>{Object.entries(periodos).map(([k,p])=>(<button key={k} onClick={()=>setPeriodo(k)} style={{flex:1,padding:"10px 8px",border:`2px solid ${periodo===k?C.accent:C.border}`,borderRadius:10,background:periodo===k?C.accentLight:C.white,cursor:"pointer",fontFamily:"inherit"}}><div style={{fontWeight:700,fontSize:13,color:periodo===k?C.accent:C.text}}>{p.label}</div><div style={{fontSize:11,color:C.muted,marginTop:2}}>{p.inicio}–{p.fim}</div><div style={{fontSize:12,color:periodo===k?C.accent:C.textMid,fontWeight:600,marginTop:2}}>{fmtR(p.valor)}</div></button>))}</div>
+          </div>)}
+
+          {/* Duração — só para recorrentes */}
+          {recorrencia!=="unica"&&(
+            <div style={{marginBottom:14}}>
+              <label style={{display:"block",fontSize:12,color:C.textMid,marginBottom:8,fontWeight:600}}>Duração da série</label>
+              <div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:8}}>
+                {[["continua","Sem data fim"],["semanas","Nº de sessões"],["data","Data específica"]].map(([v,l])=>(
+                  <button key={v} onClick={()=>setTipoFim(v)} style={{padding:"7px 12px",border:`2px solid ${tipoFim===v?C.accent:C.border}`,borderRadius:8,background:tipoFim===v?C.accentLight:C.white,cursor:"pointer",fontFamily:"inherit",fontWeight:600,fontSize:12,color:tipoFim===v?C.accent:C.textMid}}>{l}</button>
+                ))}
               </div>
-            )}
-            {tipoFim==="data"&&(
-              <input type="date" value={dataFim} onChange={e=>setDataFim(e.target.value)} min={data}
-                style={{background:C.surfaceAlt,border:`1px solid ${C.border}`,borderRadius:8,padding:"7px 10px",fontSize:14,fontFamily:"inherit"}}/>
-            )}
-            {tipoFim==="continua"&&(
-              <div style={{fontSize:12,color:C.muted}}>A reserva se repete indefinidamente até ser cancelada.</div>
-            )}
-          </div>
-        )}
-        {/* Aviso de edição pontual - valor preservado */}
-        {editandoSomente?(
-          <div style={{background:C.accentLight,border:`1px solid ${C.accent}44`,borderRadius:10,padding:"12px 14px",marginBottom:14}}>
-            <div style={{fontWeight:700,color:C.accent,fontSize:14,marginBottom:4}}>✏️ Edição pontual — somente este horário</div>
-            <div style={{fontSize:12,color:C.textMid}}>O valor ({fmtR(editando.valor||0)}) e a recorrência da série não serão alterados. Somente data, horário e sala mudam nesta ocorrência específica.</div>
-          </div>
-        ):(
-          <div style={{background:C.accentLight,border:`1px solid ${C.accent}33`,borderRadius:8,padding:"10px 14px",marginBottom:14,fontSize:14,color:C.text,fontWeight:600}}>
+              {tipoFim==="continua"&&<div style={{fontSize:12,color:C.muted}}>A reserva se repete indefinidamente até ser cancelada.</div>}
+              {tipoFim==="semanas"&&(
+                <div style={{display:"flex",alignItems:"center",gap:8}}>
+                  <input type="number" value={semanas} onChange={e=>setSemanas(e.target.value)} min="1" max="104" style={{width:70,background:C.surfaceAlt,border:`1px solid ${C.border}`,borderRadius:8,padding:"7px 10px",fontSize:14,fontFamily:"inherit"}}/>
+                  <span style={{fontSize:13,color:C.textMid}}>sessões{semanas?` · até ${fmt(addDays(data,(parseInt(semanas)||1-1)*(recorrencia==="quinzenal"?14:7)))}`:""}</span>
+                </div>
+              )}
+              {tipoFim==="data"&&(
+                <input type="date" value={dataFim} onChange={e=>setDataFim(e.target.value)} min={data} style={{background:C.surfaceAlt,border:`1px solid ${C.border}`,borderRadius:8,padding:"7px 10px",fontSize:14,fontFamily:"inherit"}}/>
+              )}
+            </div>
+          )}
+
+          {/* Resumo do valor */}
+          <div style={{background:C.accentLight,border:`1px solid ${C.accent}33`,borderRadius:8,padding:"10px 14px",marginBottom:8,fontSize:14,color:C.text,fontWeight:700}}>
             {resumoValor}
             {recorrencia!=="unica"&&tipoFim==="continua"&&<span style={{color:C.muted,marginLeft:8,fontWeight:500,fontSize:12}}>· Sem data fim</span>}
             {recorrencia!=="unica"&&tipoFim==="semanas"&&semanas&&<span style={{color:C.warning,marginLeft:8,fontWeight:500,fontSize:12}}>· {semanas} sessões</span>}
             {recorrencia!=="unica"&&tipoFim==="data"&&dataFim&&<span style={{color:C.warning,marginLeft:8,fontWeight:500,fontSize:12}}>· até {fmt(dataFim)}</span>}
           </div>
-        )}
-      </>
-      {isManager&&users&&users.length>0&&(
-        <div style={{marginBottom:14}}>
-          <label style={{display:"block",fontSize:12,color:C.textMid,marginBottom:5,fontWeight:600}}>Profissional</label>
-          <select value={profSel} onChange={e=>setProfSel(e.target.value)}
-            style={{width:"100%",background:C.surfaceAlt,border:`1px solid ${C.accent}`,borderRadius:8,color:C.text,padding:"8px 11px",fontSize:14,fontFamily:"inherit",fontWeight:600}}>
-            {[...users.filter(u=>u.uid)].sort((a,b)=>(a.nome||a.email||"").localeCompare(b.nome||b.email||"","pt-BR")).map(u=>(
-              <option key={u.uid} value={u.uid}>{u.nome||u.email}{u.role==="manager"?" (gestor)":""}</option>
-            ))}
-          </select>
-        </div>
+
+          <Field label="Observações (opcional)" value={notes} onChange={setNotes} placeholder="Alguma observação?"/>
+        </>
       )}
-      <Field label="Observações" value={notes} onChange={setNotes} placeholder="Opcional..."/>
-      {erro&&<div style={{background:C.dangerLight,color:C.danger,border:`1px solid ${C.danger}33`,borderRadius:8,padding:"8px 12px",fontSize:13,marginBottom:12}}>{erro}</div>}
-      <div style={{display:"flex",gap:10,justifyContent:"flex-end"}}><Btn variant="secondary" onClick={onClose}>Cancelar</Btn><Btn onClick={salvar}>Confirmar Reserva</Btn></div>
+
+      {/* PASSO 3: Profissional (só gestor) */}
+      {passo===3&&isManager&&(
+        <>
+          <div style={{marginBottom:16}}>
+            <label style={{display:"block",fontSize:13,color:C.textMid,marginBottom:10,fontWeight:600}}>Para qual profissional é esta reserva?</label>
+            <div style={{display:"flex",flexDirection:"column",gap:8,maxHeight:320,overflowY:"auto"}}>
+              {[...users.filter(u=>u.uid)].sort((a,b)=>(a.nome||a.email||"").localeCompare(b.nome||b.email||"","pt-BR")).map(u=>(
+                <button key={u.uid} onClick={()=>setProfSel(u.uid)}
+                  style={{display:"flex",alignItems:"center",gap:12,padding:"12px 14px",border:`2px solid ${profSel===u.uid?C.accent:C.border}`,borderRadius:12,background:profSel===u.uid?C.accentLight:C.white,cursor:"pointer",fontFamily:"inherit",textAlign:"left",width:"100%"}}>
+                  <div style={{width:36,height:36,borderRadius:"50%",background:u.color||C.accent,display:"flex",alignItems:"center",justifyContent:"center",color:"#fff",fontWeight:800,fontSize:14,flexShrink:0}}>
+                    {(u.nome||u.email||"?").charAt(0).toUpperCase()}
+                  </div>
+                  <div style={{flex:1,minWidth:0}}>
+                    <div style={{fontSize:14,fontWeight:700,color:profSel===u.uid?C.accent:C.text,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{u.nome||u.email}</div>
+                    {u.role==="manager"&&<div style={{fontSize:11,color:C.warning,fontWeight:600}}>Gestor</div>}
+                  </div>
+                  {profSel===u.uid&&<span style={{fontSize:18,flexShrink:0}}>✓</span>}
+                </button>
+              ))}
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Erro */}
+      {erro&&<div style={{background:C.dangerLight,color:C.danger,border:`1px solid ${C.danger}33`,borderRadius:8,padding:"8px 12px",fontSize:13,marginBottom:12,marginTop:8}}>{erro}</div>}
+
+      {/* Botões de navegação */}
+      <div style={{display:"flex",gap:10,justifyContent:"space-between",marginTop:12}}>
+        <div>
+          {passo>1&&<Btn variant="secondary" onClick={voltar}>← Voltar</Btn>}
+        </div>
+        <div style={{display:"flex",gap:10}}>
+          <Btn variant="secondary" onClick={onClose}>Cancelar</Btn>
+          {passo<totalPassos
+            ?<Btn onClick={avancar}>Avançar →</Btn>
+            :<Btn onClick={salvar}>Confirmar Reserva</Btn>
+          }
+        </div>
+      </div>
     </Modal>
   );
 }
