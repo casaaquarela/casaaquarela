@@ -2071,11 +2071,14 @@ function ProfissionaisView({users,setUsers,reservas,setReservas}){
     setLimpando(true);
     try{
       const ids=paraApagar.map(r=>r.id);
+      // Criar todos os batches e disparar em paralelo
+      const batches=[];
       for(let i=0;i<ids.length;i+=500){
         const batch=writeBatch(db);
         ids.slice(i,i+500).forEach(id=>batch.delete(doc(db,"reservas",id)));
-        await batch.commit();
+        batches.push(batch);
       }
+      await Promise.all(batches.map(b=>b.commit()));
       setReservas(prev=>prev.filter(r=>!ids.includes(r.id)));
       alert(`✅ ${ids.length} reservas apagadas. Agora clique em "Estender agora" para recriar as séries por 6 meses.`);
     }catch(e){alert("Erro: "+e.message);}
