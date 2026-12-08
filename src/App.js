@@ -1329,79 +1329,172 @@ function PendenciasView({userProfile,reservas,lancamentos,config}){
 }
 
 
-function DashboardView({reservas,lancamentos,config}){
+function DashboardView({reservas,lancamentos,users,config}){
   const salas=config.salas||[];
-  const mes=today().slice(0,7);
+  const hojeStr=today();
+  const mes=hojeStr.slice(0,7);
+  const agora=new Date();
+  const horaAgora=`${String(agora.getHours()).padStart(2,"0")}:${String(agora.getMinutes()).padStart(2,"0")}`;
+
+  // Reservas do mês
   const mesRes=reservas.filter(r=>r.date?.slice(0,7)===mes||(r.modo==="mensal"&&r.mesMensal===mes));
   const totalValor=mesRes.reduce((s,r)=>s+Number(r.valor||0),0);
   const totalPago=mesRes.filter(r=>r.pago).reduce((s,r)=>s+Number(r.valor||0),0);
-  const hojRes=reservas.filter(r=>r.date===today()).sort((a,b)=>a.horaInicio.localeCompare(b.horaInicio));
-  const nomes={};reservas.forEach(r=>{if(r.userId&&r.userName)nomes[r.userId]=r.userName;});
-  const byUser=Object.entries(nomes).map(([uid,name])=>{
-    const rs=mesRes.filter(r=>r.userId===uid);
-    return{uid,name,reservas:rs.length,horas:rs.filter(r=>r.modo!=="mensal").reduce((s,r)=>s+calcHoras(r.horaInicio,r.horaFim),0),valor:rs.reduce((s,r)=>s+Number(r.valor||0),0),pago:rs.filter(r=>r.pago).reduce((s,r)=>s+Number(r.valor||0),0)};
-  }).filter(p=>p.reservas>0);
-  const porSala=salas.map(s=>{const rs=mesRes.filter(r=>r.sala===s.id&&r.modo!=="mensal");return{...s,horas:rs.reduce((t,r)=>t+calcHoras(r.horaInicio,r.horaFim),0),reservas:rs.length};});
+  const totalPendente=totalValor-totalPago;
+
+  // Reservas de hoje ordenadas
+  const hojRes=reservas.filter(r=>r.date===hojeStr).sort((a,b)=>a.horaInicio.localeCompare(b.horaInicio));
+
+  // Agora na clínica: reservas cujo horário engloba o momento atual
+  const agoraClinica=hojRes.filter(r=>r.horaInicio<=horaAgora&&r.horaFim>horaAgora);
+
+  // Próximas reservas de hoje (ainda não começaram)
+  const proximas=hojRes.filter(r=>r.horaInicio>horaAgora);
+
+  // Reservas já encerradas hoje
+  const encerradas=hojRes.filter(r=>r.horaFim<=horaAgora);
+
+  // Ocupação das salas no mês
+  const porSala=salas.map(s=>{
+    const rs=mesRes.filter(r=>r.sala===s.id&&r.modo!=="mensal");
+    const horas=rs.reduce((t,r)=>t+calcHoras(r.horaInicio,r.horaFim),0);
+    // Max referência: 20 dias úteis x 13h por dia = 260h por sala (referência visual)
+    return{...s,horas,reservas:rs.length,pct:Math.min(horas/260*100,100)};
+  });
+
+  // Profissionais com pendências no mês
+  const pendencias=[];
+  const idsVistos=new Set();
+  mesRes.forEach(r=>{if(!r.pago&&r.userId&&!idsVistos.has(r.userId)){idsVistos.add(r.userId);}});
+  const multasMes=lancamentos.filter(l=>l.date?.slice(0,7)===mes||l.criadoEm?.slice(0,7)===mes);
+  multasMes.forEach(l=>{if(!l.pago&&l.userId)idsVistos.add(l.userId);});
+  idsVistos.forEach(uid=>{
+    const nome=mesRes.find(r=>r.userId===uid)?.userName||multasMes.find(l=>l.userId===uid)?.userName||uid;
+    const valorRes=mesRes.filter(r=>r.userId===uid&&!r.pago).reduce((s,r)=>s+Number(r.valor||0),0);
+    const valorMul=multasMes.filter(l=>l.userId===uid&&!l.pago).reduce((s,l)=>s+Number(l.valor||0),0);
+    const total=valorRes+valorMul;
+    if(total>0)pendencias.push({uid,nome,total});
+  });
+  pendencias.sort((a,b)=>b.total-a.total);
+
+  // Cor do indicador de sala agora
+  const salaOcupadaAgora=new Set(agoraClinica.map(r=>r.sala));
+
+  const SecTitle=({children,icon})=>(
+    <div style={{display:"flex",alignItems:"center",gap:6,marginBottom:12}}>
+      <span style={{fontSize:16}}>{icon}</span>
+      <h3 style={{margin:0,color:C.text,fontSize:14,fontWeight:800}}>{children}</h3>
+    </div>
+  );
+
+  const ReservaRow=({r,destaque})=>{
+    const sala=salas.find(s=>s.id===r.sala);
+    return(
+      <div style={{display:"flex",alignItems:"center",gap:8,padding:"9px 0",borderBottom:`1px solid ${C.border}`,opacity:destaque===false?0.5:1}}>
+        <div style={{width:3,height:36,borderRadius:4,background:sala?.cor||C.accent,flexShrink:0}}/>
+        <div style={{minWidth:72,fontSize:12,fontWeight:700,color:C.textMid}}>{r.horaInicio}<span style={{fontWeight:400}}>–</span>{r.horaFim}</div>
+        <div style={{flex:1,minWidth:0}}>
+          <div style={{fontSize:13,fontWeight:700,color:C.text,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{nomeAbrev(r.userName||"")}</div>
+          <div style={{fontSize:11,color:sala?.cor||C.muted,fontWeight:600}}>{sala?.label||r.sala}</div>
+        </div>
+        {destaque&&<div style={{background:C.accentLight,color:C.accent,fontSize:10,fontWeight:800,padding:"2px 7px",borderRadius:20,flexShrink:0}}>AGORA</div>}
+      </div>
+    );
+  };
+
   return(
     <div>
-      <h2 style={{margin:"0 0 16px",color:C.text,fontSize:20,fontWeight:800}}>Dashboard — {MONTH_FULL[new Date().getMonth()]}</h2>
-      <AlertasVencimento reservas={reservas}/>
-
-      {/* Stats - 2 colunas no mobile */}
-      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:16}}>
-        <Stat label="Reservas no mês" value={mesRes.length}/>
-        <Stat label="Faturamento" value={fmtR(totalValor)} color={C.text}/>
-        <Stat label="Recebido" value={fmtR(totalPago)} color={C.success}/>
-        <Stat label="A receber" value={fmtR(totalValor-totalPago)} color={C.warning}/>
+      {/* Cabeçalho */}
+      <div style={{marginBottom:16}}>
+        <h2 style={{margin:"0 0 2px",color:C.text,fontSize:20,fontWeight:800}}>Dashboard</h2>
+        <div style={{fontSize:12,color:C.muted}}>{MONTH_FULL[agora.getMonth()]} {agora.getFullYear()} · {fmt(hojeStr)}</div>
       </div>
 
-      {/* Hoje */}
+      <AlertasVencimento reservas={reservas}/>
+
+      {/* Agora na clínica */}
+      <Card style={{marginBottom:12,border:agoraClinica.length>0?`2px solid ${C.accent}`:undefined}}>
+        <SecTitle icon="🏥">Agora na clínica</SecTitle>
+        {/* Status das salas em tempo real */}
+        <div style={{display:"flex",gap:8,marginBottom:agoraClinica.length>0?12:0,flexWrap:"wrap"}}>
+          {salas.map(s=>{
+            const ocupada=salaOcupadaAgora.has(s.id);
+            const resAgora=agoraClinica.find(r=>r.sala===s.id);
+            return(
+              <div key={s.id} style={{flex:1,minWidth:90,background:ocupada?s.corLight:C.surfaceAlt,border:`1.5px solid ${ocupada?s.cor:C.border}`,borderRadius:10,padding:"8px 10px"}}>
+                <div style={{fontSize:11,fontWeight:800,color:ocupada?s.cor:C.muted,marginBottom:2}}>{s.label}</div>
+                {ocupada
+                  ?<div style={{fontSize:11,color:C.text,fontWeight:600,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{nomeAbrev(resAgora?.userName||"")}</div>
+                  :<div style={{fontSize:11,color:C.muted}}>Livre</div>
+                }
+              </div>
+            );
+          })}
+        </div>
+        {agoraClinica.length===0&&<p style={{color:C.muted,fontSize:13,margin:0}}>Nenhuma sala ocupada no momento.</p>}
+      </Card>
+
+      {/* Stats do mês — 2 colunas */}
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:12}}>
+        <Stat label="Reservas no mês" value={mesRes.length} sub={`hoje: ${hojRes.length}`}/>
+        <Stat label="Faturamento" value={fmtR(totalValor)} color={C.text}/>
+        <Stat label="Recebido" value={fmtR(totalPago)} color={C.success}/>
+        <Stat label="A receber" value={fmtR(totalPendente)} color={totalPendente>0?C.warning:C.success}/>
+      </div>
+
+      {/* Agenda de hoje */}
       <Card style={{marginBottom:12}}>
-        <h3 style={{margin:"0 0 12px",color:C.text,fontSize:14,fontWeight:700}}>Hoje — {fmt(today())}</h3>
+        <SecTitle icon="📅">Hoje — {fmt(hojeStr)}</SecTitle>
         {hojRes.length===0
           ?<p style={{color:C.muted,fontSize:13,margin:0}}>Nenhum agendamento hoje.</p>
-          :hojRes.map(r=>(
-            <div key={r.id} style={{display:"flex",alignItems:"center",gap:8,padding:"8px 0",borderBottom:`1px solid ${C.border}`}}>
-              <div style={{fontSize:12,color:C.textMid,fontWeight:600,minWidth:80}}>{r.horaInicio}–{r.horaFim}</div>
-              <div style={{flex:1,fontSize:13,color:C.text,fontWeight:600,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{nomeAbrev(r.userName||"")}</div>
-              <SalaTag salaId={r.sala} salas={salas}/>
-            </div>
-          ))
+          :<>
+            {agoraClinica.map(r=><ReservaRow key={r.id} r={r} destaque={true}/>)}
+            {proximas.length>0&&(
+              <>
+                {proximas.length>0&&agoraClinica.length>0&&<div style={{fontSize:11,color:C.muted,margin:"10px 0 4px",fontWeight:600,textTransform:"uppercase",letterSpacing:"0.05em"}}>A seguir</div>}
+                {proximas.map(r=><ReservaRow key={r.id} r={r} destaque={null}/>)}
+              </>
+            )}
+            {encerradas.length>0&&(
+              <>
+                <div style={{fontSize:11,color:C.muted,margin:"10px 0 4px",fontWeight:600,textTransform:"uppercase",letterSpacing:"0.05em"}}>Encerradas</div>
+                {encerradas.map(r=><ReservaRow key={r.id} r={r} destaque={false}/>)}
+              </>
+            )}
+          </>
         }
       </Card>
 
-      {/* Ocupação */}
+      {/* Ocupação das salas no mês */}
       <Card style={{marginBottom:12}}>
-        <h3 style={{margin:"0 0 12px",color:C.text,fontSize:14,fontWeight:700}}>Ocupação das salas</h3>
+        <SecTitle icon="📊">Ocupação das salas — {MONTH_SHORT[agora.getMonth()]}</SecTitle>
         {porSala.map(s=>(
-          <div key={s.id} style={{marginBottom:12}}>
-            <div style={{display:"flex",justifyContent:"space-between",marginBottom:4}}>
-              <span style={{fontSize:13,fontWeight:600,color:s.cor}}>{s.label}</span>
+          <div key={s.id} style={{marginBottom:14}}>
+            <div style={{display:"flex",justifyContent:"space-between",marginBottom:4,alignItems:"baseline"}}>
+              <span style={{fontSize:13,fontWeight:700,color:s.cor}}>{s.label}</span>
               <span style={{fontSize:12,color:C.textMid}}>{s.horas.toFixed(1)}h · {s.reservas} reservas</span>
             </div>
-            <div style={{background:C.surfaceAlt,borderRadius:6,height:8}}>
-              <div style={{width:`${Math.min(s.horas/80*100,100)}%`,background:s.cor,borderRadius:6,height:8}}/>
+            <div style={{background:C.surfaceAlt,borderRadius:6,height:8,overflow:"hidden"}}>
+              <div style={{width:`${s.pct}%`,background:s.cor,borderRadius:6,height:8,transition:"width 0.4s"}}/>
             </div>
           </div>
         ))}
       </Card>
 
-      {/* Por profissional */}
-      {byUser.length>0&&(
-        <Card>
-          <h3 style={{margin:"0 0 12px",color:C.text,fontSize:14,fontWeight:700}}>Por profissional</h3>
-          {byUser.map(pro=>(
-            <div key={pro.uid} style={{display:"flex",alignItems:"center",gap:10,padding:"10px 0",borderBottom:`1px solid ${C.border}`}}>
-              <div style={{flex:1,minWidth:0}}>
-                <div style={{fontSize:13,fontWeight:700,color:C.text,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{nomeAbrev(pro.name)}</div>
-                <div style={{fontSize:11,color:C.muted}}>{pro.reservas} reservas · {pro.horas.toFixed(1)}h</div>
-              </div>
-              <div style={{textAlign:"right",flexShrink:0}}>
-                <div style={{fontSize:13,fontWeight:700,color:C.text}}>{fmtR(pro.valor)}</div>
-                {pro.valor-pro.pago>0&&<div style={{fontSize:11,color:C.warning}}>{fmtR(pro.valor-pro.pago)} pend.</div>}
-              </div>
+      {/* Pendências do mês */}
+      {pendencias.length>0&&(
+        <Card style={{marginBottom:12}}>
+          <SecTitle icon="⚠️">Pendências — {MONTH_SHORT[agora.getMonth()]}</SecTitle>
+          {pendencias.map(p=>(
+            <div key={p.uid} style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"9px 0",borderBottom:`1px solid ${C.border}`}}>
+              <div style={{fontSize:13,fontWeight:600,color:C.text,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",flex:1}}>{nomeAbrev(p.nome)}</div>
+              <div style={{fontSize:13,fontWeight:800,color:C.warning,flexShrink:0,marginLeft:10}}>{fmtR(p.total)}</div>
             </div>
           ))}
+          <div style={{marginTop:10,display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+            <span style={{fontSize:12,color:C.muted}}>{pendencias.length} profissional(is) com pendência</span>
+            <span style={{fontSize:13,fontWeight:800,color:C.danger}}>{fmtR(pendencias.reduce((s,p)=>s+p.total,0))}</span>
+          </div>
         </Card>
       )}
     </div>
@@ -2653,7 +2746,7 @@ export default function App(){
 
       {/* Conteúdo */}
       <div style={{padding:"12px 12px",maxWidth:900,margin:"0 auto"}}>
-        {view==="dashboard"&&isManager&&<DashboardView reservas={reservas} lancamentos={lancamentos} config={config}/>}
+        {view==="dashboard"&&isManager&&<DashboardView reservas={reservas} lancamentos={lancamentos} users={users} config={config}/>}
         {view==="agenda"&&<AgendaView reservas={reservas} setReservas={setReservas} users={users} userProfile={userProfile} config={config} isManager={isManager}/>}
         {view==="cobrancas"&&isManager&&<CobrancasView reservas={reservas} setReservas={setReservas} lancamentos={lancamentos} setLancamentos={setLancamentos} users={users} config={config}/>}
         {view==="pendencias"&&!isManager&&<PendenciasView userProfile={userProfile} reservas={reservas} lancamentos={lancamentos} config={config}/>}
