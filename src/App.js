@@ -927,6 +927,12 @@ function ModalAcoes({reserva,onClose,onEditar,onCancelar,onExcluir,onDesconto,is
         <div style={{fontSize:13,color:C.textMid,marginBottom:3}}>📅 {fmt(reserva.date)} · {reserva.horaInicio}–{reserva.horaFim}</div>
         <div style={{fontSize:13,color:C.textMid,marginBottom:3}}>🏢 {salas?.find(s=>s.id===reserva.sala)?.label||reserva.sala}</div>
         <div style={{fontSize:13,color:C.textMid,marginBottom:3}}>{reserva.modalidade==="online"?"💻 Online":"🏢 Presencial"}</div>
+        {(()=>{
+          const rec=reserva.recorrencia;
+          const rotulo={semanal:"Semanal",quinzenal:"Quinzenal",parceria:"Parceria",mensal_rec:"Mensal"}[rec]||"Avulsa";
+          const fixa=rotulo!=="Avulsa";
+          return <div style={{fontSize:13,color:C.textMid,marginBottom:3}}>🔁 <strong style={{color:fixa?C.accent:C.text}}>{rotulo}</strong>{fixa&&reserva.semFim===false&&reserva.serieFim?` · termina em ${fmt(reserva.serieFim)}`:""}</div>;
+        })()}
         <div style={{fontSize:14,fontWeight:700,color:C.text,marginTop:8}}>{valor?fmtR(valor):"A combinar"}</div>
       </div>
 
