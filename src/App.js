@@ -2196,11 +2196,14 @@ function ProfissionaisView({users,setUsers,reservas,setReservas,carregarInterval
         if(!grupos[k])grupos[k]=[];
         grupos[k].push(r);
       }
+      const dias=["domingo","segunda","terça","quarta","quinta","sexta","sábado"];
+      const chave=r=>`${r.userId||r.userName||"?"}|${r.sala}|${r.horaInicio}|${new Date(r.date+"T12:00:00").getDay()}`;
+      const comFimDefinido=new Set();
       const novas=[];let seriesExtendidas=0;
       for(const rs of Object.values(grupos)){
         const sorted=rs.sort((a,b)=>a.date.localeCompare(b.date));
         if(!sorted.some(r=>r.date>=hoje))continue; // série já encerrada
-        if(sorted.some(r=>r.semFim===false))continue; // série com data final definida: não estender
+        if(sorted.some(r=>r.semFim===false)){sorted.forEach(r=>comFimDefinido.add(chave(r)));continue;} // série com data final definida: não estender
         const ultima=sorted[sorted.length-1];
         // modelo: a ocorrência mais recente que não seja exceção pontual
         const modelo=[...sorted].reverse().find(r=>!r.excecao)||ultima;
@@ -2221,8 +2224,6 @@ function ProfissionaisView({users,setUsers,reservas,setReservas,carregarInterval
         if(criou)seriesExtendidas++;
       }
       // Lista horários das próximas 4 semanas que NÃO terão continuação daqui a 2 meses, com o motivo
-      const dias=["domingo","segunda","terça","quarta","quinta","sexta","sábado"];
-      const chave=r=>`${r.userId||r.userName||"?"}|${r.sala}|${r.horaInicio}|${new Date(r.date+"T12:00:00").getDay()}`;
       const longe=addDays(hoje,60);
       const comContinuacao=new Set([...todas,...novas].filter(r=>r.date>=longe).map(chave));
       const faltando={};
@@ -2230,8 +2231,9 @@ function ProfissionaisView({users,setUsers,reservas,setReservas,carregarInterval
         if(r.date<hoje||r.date>addDays(hoje,28))continue;
         const k=chave(r);
         if(comContinuacao.has(k)||faltando[k])continue;
-        const motivo=r.semFim===false?"série com data final definida"
-          :(r.recorrencia==="semanal"||r.recorrencia==="quinzenal"||r.recorrencia==="parceria")?"não consegui estender (me avise)"
+        const ult=todas.filter(x=>chave(x)===k).map(x=>x.date).sort().pop();
+        const motivo=(r.semFim===false||comFimDefinido.has(k))?"série com data final definida"
+          :(r.recorrencia==="semanal"||r.recorrencia==="quinzenal"||r.recorrencia==="parceria")?`não consegui estender (me avise) — última data nesse horário: ${ult}`
           :"reserva avulsa, não marcada como fixa";
         faltando[k]=`• ${r.userName||"?"} · ${dias[new Date(r.date+"T12:00:00").getDay()]} ${r.horaInicio}–${r.horaFim} · ${r.sala} (${motivo})`;
       }
