@@ -2126,8 +2126,28 @@ function ProfissionaisView({users,setUsers,reservas,setReservas}){
         }
         if(criou)seriesExtendidas++;
       }
-      if(novas.length===0){setResultadoExtensao({series:0,criadas:0});setEstendendo(false);return;}
-      if(!window.confirm(`Vai criar ${novas.length} reservas em ${seriesExtendidas} horários, até ${dataLimite}.\n\nContinuar?`)){setEstendendo(false);return;}
+      // Lista horários das próximas 4 semanas que NÃO terão continuação daqui a 2 meses, com o motivo
+      const dias=["domingo","segunda","terça","quarta","quinta","sexta","sábado"];
+      const chave=r=>`${r.userId||r.userName||"?"}|${r.sala}|${r.horaInicio}|${new Date(r.date+"T12:00:00").getDay()}`;
+      const longe=addDays(hoje,60);
+      const comContinuacao=new Set([...reservas,...novas].filter(r=>r.date>=longe).map(chave));
+      const faltando={};
+      for(const r of reservas){
+        if(r.date<hoje||r.date>addDays(hoje,28))continue;
+        const k=chave(r);
+        if(comContinuacao.has(k)||faltando[k])continue;
+        const motivo=r.semFim===false?"série com data final definida"
+          :(r.recorrencia==="semanal"||r.recorrencia==="quinzenal"||r.recorrencia==="parceria")?"não consegui estender (me avise)"
+          :"reserva avulsa, não marcada como fixa";
+        faltando[k]=`• ${r.userName||"?"} · ${dias[new Date(r.date+"T12:00:00").getDay()]} ${r.horaInicio}–${r.horaFim} · ${r.sala} (${motivo})`;
+      }
+      const listaFalta=Object.values(faltando);
+      const textoFalta=listaFalta.length?`\n\nNÃO serão repetidos em ${dataLimite.slice(0,7)}:\n${listaFalta.slice(0,40).join("\n")}${listaFalta.length>40?`\n... e mais ${listaFalta.length-40}`:""}`:"";
+      if(novas.length===0){
+        if(listaFalta.length)alert("Nada novo para criar."+textoFalta);
+        setResultadoExtensao({series:0,criadas:0});setEstendendo(false);return;
+      }
+      if(!window.confirm(`Vai criar ${novas.length} reservas em ${seriesExtendidas} horários, até ${dataLimite}.${textoFalta}\n\nContinuar?`)){setEstendendo(false);return;}
       // Grava em lotes, com os IDs reais do Firestore
       const comIds=[];
       for(let i=0;i<novas.length;i+=400){
