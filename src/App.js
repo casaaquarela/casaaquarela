@@ -405,7 +405,7 @@ function ModalReserva({onClose,onSave,reservas,config,userProfile,editando,inici
       } else if(tipoFim==="data"&&dataFim){
         dataFimCustom=dataFim;
       }
-      // se "continua", dataFimCustom fica null e usa 24 meses
+      // se "continua", dataFimCustom fica null e usa 6 meses
     }
     const geradas=isEdit?[dadosBase]:gerarRecorrentes(dadosBase,recorrencia,dataFimCustom);
     onSave(geradas,isEdit,editandoSomente);
@@ -2085,68 +2085,62 @@ function ProfissionaisView({users,setUsers,reservas,setReservas}){
     setLimpando(false);
   };
 
-  // Estende séries semanais e quinzenais para 6 meses a partir do início de cada série
+  // Espelha cada horário recorrente existente até 6 meses a partir de hoje
   const estenderSeries=async()=>{
-    if(!window.confirm("Isso vai completar todas as séries semanais e quinzenais ativas para 6 meses.\n\nDeseja continuar?"))return;
     setEstendendo(true);
     setResultadoExtensao(null);
     try{
       const addDays=(dateStr,n)=>{const d=new Date(dateStr+"T12:00:00Z");d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10);};
       const addMonths=(dateStr,n)=>{const d=new Date(dateStr+"T12:00:00Z");d.setUTCMonth(d.getUTCMonth()+n);return d.toISOString().slice(0,10);};
       const hoje=new Date().toISOString().slice(0,10);
-      // Filtrar recorrentes com serieId
-      const recorrentes=reservas.filter(r=>r.serieId&&(r.recorrencia==="semanal"||r.recorrencia==="quinzenal"));
-      // Também pegar semanal/quinzenal SEM serieId — agrupar por sala+hora+usuário como série implícita
-      const semSerieId=reservas.filter(r=>!r.serieId&&(r.recorrencia==="semanal"||r.recorrencia==="quinzenal"));
-      // Agrupar as sem serieId como séries pelo padrão sala+hora+userId
-      const gruposSemId={};
-      for(const r of semSerieId){
+      const dataLimite=addMonths(hoje,6);
+      const recorrentes=reservas.filter(r=>r.date&&(r.recorrencia==="semanal"||r.recorrencia==="quinzenal"||r.recorrencia==="parceria"));
+      // Cada horário (sala + hora + profissional) é uma série própria, mesmo que compartilhem serieId
+      const grupos={};
+      for(const r of recorrentes){
         const k=`${r.sala}|${r.horaInicio}|${r.horaFim}|${r.userId||r.userName||"?"}|${r.recorrencia}`;
-        if(!gruposSemId[k])gruposSemId[k]=[];gruposSemId[k].push(r);
+        if(!grupos[k])grupos[k]=[];
+        grupos[k].push(r);
       }
-      // Agrupar com serieId
-      const porSerie={};
-      for(const r of recorrentes){if(!porSerie[r.serieId])porSerie[r.serieId]=[];porSerie[r.serieId].push(r);}
-      // Adicionar grupos sem serieId como séries com ID sintético
-      for(const[k,rs]of Object.entries(gruposSemId)){
-        // Só processar grupos com múltiplas ocorrências (padrão real de série)
-        if(rs.length>=2){
-          const sintetico="__grupo__"+k;
-          if(!porSerie[sintetico])porSerie[sintetico]=rs;
-        }
-      }
-      let seriesExtendidas=0;let totalCriadas=0;
-      for(const[serieId,ocorrencias]of Object.entries(porSerie)){
-        const sorted=ocorrencias.sort((a,b)=>a.date.localeCompare(b.date));
-        const primeira=sorted[0];
+      const novas=[];let seriesExtendidas=0;
+      for(const rs of Object.values(grupos)){
+        const sorted=rs.sort((a,b)=>a.date.localeCompare(b.date));
+        if(!sorted.some(r=>r.date>=hoje))continue; // série já encerrada
+        if(sorted.some(r=>r.semFim===false))continue; // série com data final definida: não estender
         const ultima=sorted[sorted.length-1];
-        const temFuturas=sorted.some(r=>r.date>=hoje);
-        if(!temFuturas)continue;
-        const serieInicio=primeira.serieInicio||primeira.date;
-        const dataLimite=addMonths(serieInicio,6);
-        if(ultima.date>=dataLimite)continue; // já ok
-        const datasExistentes=new Set(sorted.map(r=>r.date));
-        const intervalo=primeira.recorrencia==="quinzenal"?14:7;
-        let dataAtual=addDays(ultima.date,intervalo);
-        const novas=[];
-        while(dataAtual<=dataLimite){
-          if(!datasExistentes.has(dataAtual)){
-            // Para grupos sem serieId, criar um serieId real agora
-            const novoSerieId=serieId.startsWith("__grupo__")?uid():serieId;
-            const nova={...primeira,date:dataAtual,serieId:novoSerieId,serieInicio,serieFim:dataLimite,semFim:true};
+        // modelo: a ocorrência mais recente que não seja exceção pontual
+        const modelo=[...sorted].reverse().find(r=>!r.excecao)||ultima;
+        const intervalo=modelo.recorrencia==="quinzenal"?14:7;
+        const existentes=new Set(sorted.map(r=>r.date));
+        const serieId=modelo.serieId||uid();
+        const serieInicio=modelo.serieInicio||sorted[0].date;
+        let d=addDays(ultima.date,intervalo);
+        let criou=false;
+        while(d<=dataLimite){
+          if(!existentes.has(d)){
+            const nova={...modelo,date:d,serieId,serieInicio,serieFim:dataLimite,semFim:true};
             delete nova.id;delete nova.pago;delete nova.excecao;
-            novas.push(nova);
+            novas.push(nova);criou=true;
           }
-          dataAtual=addDays(dataAtual,intervalo);
+          d=addDays(d,intervalo);
         }
-        if(novas.length>0){
-          await Promise.all(novas.map(r=>{const {id:_,...rest}=r;return addDoc(collection(db,"reservas"),rest);}));
-          const comIds=novas.map(r=>({...r,id:Math.random().toString(36).slice(2)}));
-          setReservas(prev=>[...prev,...comIds]);
-          seriesExtendidas++;totalCriadas+=novas.length;
-        }
+        if(criou)seriesExtendidas++;
       }
-      setResultadoExtensao({series:seriesExtendidas,criadas:totalCriadas});
+      if(novas.length===0){setResultadoExtensao({series:0,criadas:0});setEstendendo(false);return;}
+      if(!window.confirm(`Vai criar ${novas.length} reservas em ${seriesExtendidas} horários, até ${dataLimite}.\n\nContinuar?`)){setEstendendo(false);return;}
+      // Grava em lotes, com os IDs reais do Firestore
+      const comIds=[];
+      for(let i=0;i<novas.length;i+=400){
+        const batch=writeBatch(db);
+        novas.slice(i,i+400).forEach(r=>{
+          const ref=doc(collection(db,"reservas"));
+          batch.set(ref,cleanObj(r));
+          comIds.push({...r,id:ref.id});
+        });
+        await batch.commit();
+      }
+      setReservas(prev=>[...prev,...comIds]);
+      setResultadoExtensao({series:seriesExtendidas,criadas:novas.length});
     }catch(e){alert("Erro ao estender séries: "+e.message);}
     setEstendendo(false);
   };
