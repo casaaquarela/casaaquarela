@@ -1383,33 +1383,8 @@ function AgendaView({reservas,setReservas,users,userProfile,config,isManager,car
         )}
       </div>
 
-      {/* GESTOR: lista de agendamentos do dia */}
-      {isManager&&agendamentosDia.length>0&&(
-        <Card style={{marginBottom:12,padding:12}}>
-          <div style={{fontWeight:700,color:C.text,fontSize:13,marginBottom:8}}>Agendamentos ({agendamentosDia.length})</div>
-          {agendamentosDia.map(r=>{
-            const sala=salas.find(s=>s.id===r.sala);
-            return(
-              <div key={r.id} onClick={()=>abrirEditar(r)}
-                style={{display:"flex",alignItems:"center",gap:8,padding:"8px 0",borderBottom:`1px solid ${C.border}`,cursor:"pointer"}}>
-                <div style={{width:3,height:36,background:sala?.cor||C.accent,borderRadius:2,flexShrink:0}}/>
-                <div style={{fontWeight:700,fontSize:12,color:C.muted,minWidth:42}}>{r.horaInicio}</div>
-                <div style={{flex:1,minWidth:0}}>
-                  <div style={{fontSize:13,fontWeight:700,color:C.text,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{nomeAbrev(r.userName||"")}</div>
-                  <div style={{fontSize:11,color:C.muted}}>{sala?.label} · {r.horaInicio}–{r.horaFim}</div>
-                </div>
-                <Badge label={r.pago?"✓ Pago":"Pendente"} bg={r.pago?C.successLight:C.warningLight} color={r.pago?C.success:C.warning}/>
-              </div>
-            );
-          })}
-        </Card>
-      )}
-      {isManager&&agendamentosDia.length===0&&(
-        <div style={{textAlign:"center",padding:"12px 0",color:C.muted,fontSize:13,marginBottom:12}}>Nenhum agendamento neste dia</div>
-      )}
-
       {/* Grade por sala - principal */}
-      <Card style={{padding:0,overflow:"hidden"}}>
+      <Card style={{padding:0,overflow:"hidden",marginBottom:12}}>
         <div style={{overflowX:"auto"}}>
           <table style={{width:"100%",borderCollapse:"collapse",fontSize:12}}>
             <thead>
@@ -1459,6 +1434,31 @@ function AgendaView({reservas,setReservas,users,userProfile,config,isManager,car
           {salas.some(s=>s.bloqueada)&&<div style={{display:"flex",gap:4,alignItems:"center"}}><div style={{width:10,height:10,borderRadius:2,background:"#f0f0f0",border:"1px solid #ccc"}}/><span style={{fontSize:10,color:C.muted}}>🚧 Em reforma</span></div>}
         </div>
       </Card>
+
+      {/* GESTOR: lista de agendamentos do dia */}
+      {isManager&&agendamentosDia.length>0&&(
+        <Card style={{marginBottom:12,padding:12}}>
+          <div style={{fontWeight:700,color:C.text,fontSize:13,marginBottom:8}}>Agendamentos ({agendamentosDia.length})</div>
+          {agendamentosDia.map(r=>{
+            const sala=salas.find(s=>s.id===r.sala);
+            return(
+              <div key={r.id} onClick={()=>abrirEditar(r)}
+                style={{display:"flex",alignItems:"center",gap:8,padding:"8px 0",borderBottom:`1px solid ${C.border}`,cursor:"pointer"}}>
+                <div style={{width:3,height:36,background:sala?.cor||C.accent,borderRadius:2,flexShrink:0}}/>
+                <div style={{fontWeight:700,fontSize:12,color:C.muted,minWidth:42}}>{r.horaInicio}</div>
+                <div style={{flex:1,minWidth:0}}>
+                  <div style={{fontSize:13,fontWeight:700,color:C.text,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{nomeAbrev(r.userName||"")}</div>
+                  <div style={{fontSize:11,color:C.muted}}>{sala?.label} · {r.horaInicio}–{r.horaFim}</div>
+                </div>
+                <Badge label={r.pago?"✓ Pago":"Pendente"} bg={r.pago?C.successLight:C.warningLight} color={r.pago?C.success:C.warning}/>
+              </div>
+            );
+          })}
+        </Card>
+      )}
+      {isManager&&agendamentosDia.length===0&&(
+        <div style={{textAlign:"center",padding:"12px 0",color:C.muted,fontSize:13,marginBottom:12}}>Nenhum agendamento neste dia</div>
+      )}
 
       {modalAberto&&editando&&<ModalReserva onClose={()=>{setModalAberto(false);setEditando(null);setEscopoEdicao("unica");}} onSave={salvarReservas} reservas={reservas} config={config} userProfile={userProfile} editando={editando} inicial={null} users={users} isManager={isManager} escopoEdicao={escopoEdicao}/>}
       {modalAberto&&!editando&&<ModalReserva onClose={()=>{setModalAberto(false);setSlotPre(null);}} onSave={salvarReservas} reservas={reservas} config={config} userProfile={userProfile} editando={null} inicial={slotPre} users={users} isManager={isManager}/>}
