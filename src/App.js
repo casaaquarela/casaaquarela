@@ -1,7 +1,7 @@
 /* eslint-disable no-restricted-globals */
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { signInWithEmailAndPassword, signOut, createUserWithEmailAndPassword, sendPasswordResetEmail } from "firebase/auth";
-import { doc, setDoc, getDoc, getDocs, addDoc, collection, onSnapshot, deleteDoc, writeBatch } from "firebase/firestore";
+import { doc, setDoc, getDoc, getDocs, addDoc, collection, onSnapshot, deleteDoc, writeBatch, query, where } from "firebase/firestore";
 import { auth, db } from "./firebase";
 
 const C = {
@@ -122,6 +122,61 @@ const fetchCollection=async(col)=>{
 };
 
 const cleanObj=(obj)=>Object.fromEntries(Object.entries(obj).filter(([,v])=>v!==undefined));
+
+// ── Gravação confiável ─────────────────────────────────────────────
+// Erro de regra de negócio (mensagem já pronta para mostrar ao usuário)
+const erroNegocio=(msg)=>Object.assign(new Error(msg),{negocio:true});
+// Espera o servidor confirmar; se não responder em 25s, falha com mensagem clara
+const comTimeout=(p,ms=25000)=>Promise.race([p,new Promise((_,rej)=>setTimeout(()=>rej(Object.assign(new Error("timeout"),{code:"timeout"})),ms))]);
+// Traduz erro do Firebase em mensagem que o profissional entende
+const msgErro=(e)=>{
+  if(e?.negocio)return e.message;
+  const c=String(e?.code||"");
+  if(c==="timeout")return "O servidor não respondeu a tempo. Verifique sua internet, confira a agenda e, se o horário não aparecer, tente de novo.";
+  if(c.includes("resource-exhausted"))return "O sistema atingiu o limite diário de uso do banco de dados. Tente novamente mais tarde e avise o gestor.";
+  if(c.includes("permission-denied"))return "Sem permissão para salvar. Saia do app, entre de novo e tente outra vez.";
+  if(c.includes("unavailable")||c.includes("network"))return "Sem conexão com o servidor. Verifique sua internet e tente de novo.";
+  return "Não foi possível salvar. Tente de novo. (Detalhe técnico: "+(e?.message||"erro desconhecido")+")";
+};
+// Grava/apaga várias reservas em lote. Cada lote é atômico (tudo ou nada) e só termina
+// quando o servidor confirma. ops: [{tipo:"set",id,data} | {tipo:"delete",id}]
+const gravarLote=async(ops)=>{
+  for(let i=0;i<ops.length;i+=450){
+    const batch=writeBatch(db);
+    ops.slice(i,i+450).forEach(o=>{
+      const ref=doc(db,"reservas",o.id);
+      if(o.tipo==="delete")batch.delete(ref);else batch.set(ref,o.data);
+    });
+    await comTimeout(batch.commit());
+  }
+};
+
+// Busca reservas com uma consulta (com limite de tempo)
+const buscarReservas=async(q)=>{
+  const snap=await comTimeout(getDocs(q),30000);
+  return snap.docs.map(d=>({id:d.id,...d.data()}));
+};
+// Junta reservas por id (as novas substituem as antigas)
+const mesclarReservas=(atuais,novas)=>{
+  const m=new Map(atuais.map(r=>[r.id,r]));
+  novas.forEach(r=>m.set(r.id,r));
+  return [...m.values()];
+};
+// Garante que um período está carregado e informa o estado para a tela
+const useIntervalo=(carregarIntervalo,ini,fim)=>{
+  const[carregando,setCarregando]=useState(true);
+  const[erroCarga,setErroCarga]=useState("");
+  useEffect(()=>{
+    let vivo=true;
+    setCarregando(true);setErroCarga("");
+    carregarIntervalo(ini,fim)
+      .catch(e=>{if(vivo)setErroCarga(msgErro(e));})
+      .finally(()=>{if(vivo)setCarregando(false);});
+    return()=>{vivo=false;};
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[ini,fim]);
+  return{carregando,erroCarga};
+};
 
 const Card=({children,style={}})=>(<div style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:12,padding:20,...style}}>{children}</div>);
 const Badge=({label,bg,color})=>(<span style={{background:bg,color,border:`1px solid ${color}44`,borderRadius:6,padding:"2px 9px",fontSize:12,fontWeight:600,whiteSpace:"nowrap"}}>{label}</span>);
@@ -298,7 +353,7 @@ function ModalExcluir({reserva,onClose,onConfirm}){
     try{
       await onConfirm(opcao);
     }catch(e){
-      alert("Erro ao excluir: "+e.message);
+      alert("Não foi possível excluir.\n\n"+msgErro(e));
       setLoading(false);
     }
   };
@@ -345,6 +400,9 @@ function ModalReserva({onClose,onSave,reservas,config,userProfile,editando,inici
   const[semanas,setSemanas]=useState("6");
   const[dataFim,setDataFim]=useState("");
   const[erro,setErro]=useState("");
+  const[salvando,setSalvando]=useState(false);
+  const[salvo,setSalvo]=useState(false);
+  const[aviso,setAviso]=useState("");
 
   const hStart=horaParaMin(config.horaInicio||"08:00");
   const hEnd=horaParaMin(config.horaFim||"21:00");
@@ -362,7 +420,8 @@ function ModalReserva({onClose,onSave,reservas,config,userProfile,editando,inici
   }
   else if(modo==="periodo"){const p=periodos[periodo];horaInicio=p.inicio;horaFim=p.fim;valor=Number(p.valor||0);resumoValor=fmtR(valor);}
 
-  const salvar=()=>{
+  const salvar=async()=>{
+    if(salvando||salvo)return; // evita duplo clique
     setErro("");
     if(!data)return setErro("Preencha a data.");
     if(!sala)return setErro("Selecione uma sala.");
@@ -408,8 +467,19 @@ function ModalReserva({onClose,onSave,reservas,config,userProfile,editando,inici
       // se "continua", dataFimCustom fica null e usa 6 meses
     }
     const geradas=isEdit?[dadosBase]:gerarRecorrentes(dadosBase,recorrencia,dataFimCustom);
-    onSave(geradas,isEdit,editandoSomente);
-    onClose();
+    // Só fecha depois que o servidor confirmar; qualquer falha aparece aqui, com o motivo
+    setSalvando(true);
+    try{
+      const res=await onSave(geradas,isEdit,editandoSomente,{dataFimCustom});
+      setSalvando(false);
+      setSalvo(true);
+      if(res?.aviso){setAviso(res.aviso);setTimeout(onClose,4500);}
+      else setTimeout(onClose,900);
+    }catch(e){
+      console.error(e);
+      setSalvando(false);
+      setErro(msgErro(e));
+    }
   };
 
   const tarifaAvulsa=recorrencia==="semanal"?fmtR(config.valorHoraFixa||33)+"/h (fixa)":recorrencia==="parceria"?fmtR(config.valorParceria||50)+"/h (parceria)":recorrencia==="quinzenal"?fmtR(config.valorHoraQuinzenal||38)+"/h":fmtR(config.valorHoraAvulsa||38)+"/h";
@@ -508,7 +578,8 @@ function ModalReserva({onClose,onSave,reservas,config,userProfile,editando,inici
         {/* Resumo valor */}
         <div style={{background:C.accentLight,border:`1px solid ${C.accent}33`,borderRadius:8,padding:"10px 14px",marginBottom:14,fontSize:14,color:C.text,fontWeight:700}}>{resumoValor}</div>
         {erro&&<div style={{background:C.dangerLight,color:C.danger,border:`1px solid ${C.danger}33`,borderRadius:8,padding:"8px 12px",fontSize:13,marginBottom:12}}>{erro}</div>}
-        <div style={{display:"flex",gap:10,justifyContent:"flex-end"}}><Btn variant="secondary" onClick={onClose}>Cancelar</Btn><Btn onClick={salvar}>Salvar</Btn></div>
+        {salvo&&<div style={{background:C.successLight,color:C.success,border:`1px solid ${C.success}33`,borderRadius:8,padding:"8px 12px",fontSize:13,fontWeight:700,marginBottom:12}}>✓ Salvo!{aviso&&<div style={{fontWeight:500,color:C.warning,marginTop:4}}>⚠️ {aviso}</div>}</div>}
+        <div style={{display:"flex",gap:10,justifyContent:"flex-end"}}><Btn variant="secondary" onClick={onClose} disabled={salvando||salvo}>Cancelar</Btn><Btn onClick={salvar} disabled={salvando||salvo}>{salvando?"Salvando...":salvo?"✓ Salvo":"Salvar"}</Btn></div>
       </Modal>
     );
   }
@@ -642,13 +713,14 @@ function ModalReserva({onClose,onSave,reservas,config,userProfile,editando,inici
       {/* Botões de navegação */}
       <div style={{display:"flex",gap:10,justifyContent:"space-between",marginTop:12}}>
         <div>
-          {passo>1&&<Btn variant="secondary" onClick={voltar}>← Voltar</Btn>}
+          {passo>1&&<Btn variant="secondary" onClick={voltar} disabled={salvando||salvo}>← Voltar</Btn>}
         </div>
+        {salvo&&<div style={{background:C.successLight,color:C.success,border:`1px solid ${C.success}33`,borderRadius:8,padding:"8px 12px",fontSize:13,fontWeight:700,alignSelf:"center"}}>✓ Reserva salva!{aviso&&<div style={{fontWeight:500,color:C.warning,marginTop:4}}>⚠️ {aviso}</div>}</div>}
         <div style={{display:"flex",gap:10}}>
-          <Btn variant="secondary" onClick={onClose}>Cancelar</Btn>
+          <Btn variant="secondary" onClick={onClose} disabled={salvando||salvo}>Cancelar</Btn>
           {passo<totalPassos
             ?<Btn onClick={avancar}>Avançar →</Btn>
-            :<Btn onClick={salvar}>Confirmar Reserva</Btn>
+            :<Btn onClick={salvar} disabled={salvando||salvo}>{salvando?"Salvando...":salvo?"✓ Salvo":"Confirmar Reserva"}</Btn>
           }
         </div>
       </div>
@@ -938,6 +1010,13 @@ function ModalCancelamento({reserva,onClose,onConfirm}){
   const valor=Number(reserva.valor||0);
   const temSerie=!!(reserva.serieId)||(!!reserva.recorrencia&&reserva.recorrencia!=="unica");
   const[escopo,setEscopo]=useState("somente");
+  const[processando,setProcessando]=useState(false);
+  const confirmar=async()=>{
+    if(processando)return;
+    setProcessando(true);
+    try{await onConfirm(multa,escopo);}
+    catch(e){console.error(e);alert("Não foi possível cancelar.\n\n"+msgErro(e));setProcessando(false);}
+  };
 
   return(
     <Modal title="Cancelar Reserva" onClose={onClose}>
@@ -980,13 +1059,13 @@ function ModalCancelamento({reserva,onClose,onConfirm}){
 
       <div style={{display:"flex",gap:10,justifyContent:"flex-end"}}>
         <Btn variant="secondary" onClick={onClose}>Voltar</Btn>
-        <Btn variant="danger" onClick={()=>onConfirm(multa,escopo)}>Confirmar Cancelamento</Btn>
+        <Btn variant="danger" onClick={confirmar} disabled={processando}>{processando?"Cancelando...":"Confirmar Cancelamento"}</Btn>
       </div>
     </Modal>
   );
 }
 
-function AgendaView({reservas,setReservas,users,userProfile,config,isManager}){
+function AgendaView({reservas,setReservas,users,userProfile,config,isManager,carregarIntervalo,carregarReservasDoUsuario}){
   const[diaSel,setDiaSel]=useState(today());
   const[mesNav,setMesNav]=useState(new Date().getMonth());
   const[anoNav,setAnoNav]=useState(new Date().getFullYear());
@@ -1008,6 +1087,9 @@ function AgendaView({reservas,setReservas,users,userProfile,config,isManager}){
     else setMesNav(m=>m+dir);
   };
 
+  // Carrega o mês navegado se estiver fora do período já baixado
+  const mesNavStr=`${anoNav}-${String(mesNav+1).padStart(2,"0")}`;
+  const{carregando:carregandoMes,erroCarga:erroMes}=useIntervalo(carregarIntervalo,`${mesNavStr}-01`,`${mesNavStr}-31`);
   const diasReservados=new Set(reservas.map(r=>r.date));
   const totalDias=diasNoMes(mesNav,anoNav);
   const offset=primeiroDia(mesNav,anoNav);
@@ -1047,95 +1129,132 @@ function AgendaView({reservas,setReservas,users,userProfile,config,isManager}){
     if(isManager||isOwn) setAcoes(r);
   };
 
-  const salvarReservas=async(geradas,isEdit,editandoSomente)=>{
-    if(isEdit){
-      if(!isManager&&editando.userId!==userProfile.uid){alert("Sem permissão.");return;}
-      if(!isManager&&!podeEditar(editando)){alert("Prazo de edição vencido.");return;}
-      const nova={date:geradas[0].date,sala:geradas[0].sala,horaInicio:geradas[0].horaInicio,horaFim:geradas[0].horaFim};
-      if(conflito(reservas,nova,[editando.id])){alert("Conflito de horário.");return;}
-      try{
-        const mudancas=[editando.date!==geradas[0].date?"data":"",editando.horaInicio!==geradas[0].horaInicio||editando.horaFim!==geradas[0].horaFim?"horario":"",editando.sala!==geradas[0].sala?"sala":"",editando.modalidade!==geradas[0].modalidade?"modalidade":"",editandoSomente?"pontual":""].filter(Boolean).join(",");
-        await setDoc(doc(db,"historico",uid()),{tipo:"edicao",reservaId:String(editando.id||""),userId:String(userProfile.uid||""),userName:String(userProfile.nome||userProfile.email||""),mudancas,antesDate:String(editando.date||""),antesInicio:String(editando.horaInicio||""),antesFim:String(editando.horaFim||""),antesSala:String(editando.sala||""),antesModalidade:String(editando.modalidade||"presencial"),antesRecorrencia:String(editando.recorrencia||"unica"),depoisDate:String(geradas[0].date||""),depoisInicio:String(geradas[0].horaInicio||""),depoisFim:String(geradas[0].horaFim||""),depoisSala:String(geradas[0].sala||""),depoisModalidade:String(geradas[0].modalidade||"presencial"),depoisRecorrencia:String(geradas[0].recorrencia||"unica"),editadoEm:new Date().toISOString()});
-      }catch(e){console.error(e);}
-      await setDoc(doc(db,"reservas",editando.id),cleanObj(geradas[0]));
-      setReservas(prev=>prev.map(r=>r.id===editando.id?geradas[0]:r));
-      // Só gera nova série se o usuário escolheu explicitamente "esta e todas as seguintes"
-      if(escopoEdicao==="serie"&&geradas[0].recorrencia&&geradas[0].recorrencia!=="unica"){
-        // Remove todas as ocorrências futuras da série antiga (a partir da data editada, exceto a própria)
-        if(editando.serieId){
-          const futuras=reservas.filter(r=>r.serieId===editando.serieId&&r.id!==editando.id&&r.date>=geradas[0].date);
-          await Promise.all(futuras.map(r=>deleteDoc(doc(db,"reservas",r.id))));
-          setReservas(prev=>prev.filter(r=>!(r.serieId===editando.serieId&&r.id!==editando.id&&r.date>=geradas[0].date)));
-        }
-        const serieId=uid();
-        // Mantém 24 meses igual ao cadastro original (não apenas 6 meses)
-        const semFimOriginal=editando.semFim!==false; // se a série original era "contínua"
-        const dataFimOriginal=editando.serieFim;
-        const dataFim=semFimOriginal?addMonths(geradas[0].date,24):(dataFimOriginal||addMonths(geradas[0].date,24));
-        const intervalo=geradas[0].recorrencia==="quinzenal"?14:geradas[0].recorrencia==="mensal_rec"?null:7;
-        let dataAtual=intervalo?addDays(geradas[0].date,intervalo):addMonths(geradas[0].date,1);
-        while(dataAtual<=dataFim){
-          const novaRes=cleanObj({...geradas[0],id:uid(),date:dataAtual,serieId,serieInicio:geradas[0].date,serieFim:dataFim,semFim:semFimOriginal,excecao:undefined});
-          const conflitante=conflitoDetalhe(reservas,{date:dataAtual,sala:novaRes.sala,horaInicio:novaRes.horaInicio,horaFim:novaRes.horaFim},[]);
-          if(!conflitante){
-            await setDoc(doc(db,"reservas",novaRes.id),novaRes);
-            setReservas(prev=>[...prev,novaRes]);
-          }
-          dataAtual=intervalo?addDays(dataAtual,intervalo):addMonths(dataAtual,1);
-        }
-      }
-    } else {
-      const recorrenciaGerada=geradas[0]?.recorrencia||"unica";
-      const ehSerie=recorrenciaGerada!=="unica";
-
-      if(ehSerie){
-        // Para séries: verifica TODOS os horários antes de criar qualquer um
-        const datasConflito=geradas.filter(g=>{
-          const perm=diaPermitido(g.date,g.horaInicio);
-          if(!perm.ok) return false;
-          return conflito(reservas,{date:g.date,sala:g.sala,horaInicio:g.horaInicio,horaFim:g.horaFim},[]);
-        }).map(g=>fmt(g.date));
-
-        if(datasConflito.length>0){
-          const tipoLabel=recorrenciaGerada==="semanal"?"semanal":recorrenciaGerada==="parceria"?"de parceria":"quinzenal";
-          alert(`Não é possível fazer esta reserva ${tipoLabel} pois o horário já está ocupado em ${datasConflito.length} data(s): ${datasConflito.slice(0,3).join(", ")}${datasConflito.length>3?` e mais ${datasConflito.length-3}...`:""}.\n\nVerifique a agenda ou use reserva avulsa nas datas disponíveis.`);
-          return;
-        }
-      }
-
-      // Filtra dias bloqueados
-      const geradasValidas=geradas.filter(g=>{
-        const perm=diaPermitido(g.date,g.horaInicio);
-        if(!perm.ok) return false;
-        if(!ehSerie&&conflito(reservas,{date:g.date,sala:g.sala,horaInicio:g.horaInicio,horaFim:g.horaFim},[])){
-          return false;
-        }
-        return true;
-      }).map(g=>{
-        const profUser=users.find(u=>u.uid===g.userId||u.id===g.userId);
-        const descPadrão=Number(profUser?.desconto||0);
-        // Para desconto 100%, valor fica 0 — usamos Object.fromEntries para não filtrar valor:0
-        if(descPadrão>0){
-          const novoValor=+(g.valor*(1-descPadrão/100)).toFixed(2);
-          return Object.fromEntries(Object.entries({...g,valor:novoValor,valorOriginal:g.valor,desconto:descPadrão,tipoDesconto:"pct",justificativaDesconto:`Desconto padrão ${descPadrão}%`}).filter(([,v])=>v!==undefined));
-        }
-        return cleanObj(g);
-      });
-
-      if(geradasValidas.length===0){
-        alert("Nenhum horário disponível para criar a reserva.");
-        return;
-      }
-
-      // Salva todas em paralelo
-      await Promise.all(geradasValidas.map(g=>setDoc(doc(db,"reservas",g.id),g)));
-      setReservas(prev=>[...prev,...geradasValidas]);
-      try{await setDoc(doc(db,"historico",uid()),{tipo:"criacao",userId:String(userProfile.uid||""),userName:String(userProfile.nome||userProfile.email||""),date:String(geradas[0].date||""),horaInicio:String(geradas[0].horaInicio||""),horaFim:String(geradas[0].horaFim||""),sala:String(geradas[0].sala||""),modo:String(geradas[0].modo||"avulsa"),recorrencia:String(geradas[0].recorrencia||"unica"),recorrenciaLabel:geradas[0].recorrencia==="semanal"?"Semanalmente":geradas[0].recorrencia==="quinzenal"?"Quinzenalmente":"Avulsa",totalGeradas:Number(geradas.length||1),criadoEm:new Date().toISOString()});}catch(e){console.error(e);}
+  // Aplica o desconto padrão do profissional (se houver) a uma reserva
+  const aplicarDescontoPadrao=(g)=>{
+    const profUser=users.find(u=>u.uid===g.userId||u.id===g.userId);
+    const desc=Number(profUser?.desconto||0);
+    if(desc>0){
+      const novoValor=+(Number(g.valor||0)*(1-desc/100)).toFixed(2);
+      return cleanObj({...g,valor:novoValor,valorOriginal:g.valor,desconto:desc,tipoDesconto:"pct",justificativaDesconto:`Desconto padrão ${desc}%`});
     }
+    return cleanObj(g);
+  };
+
+  // Salva (cria ou edita). Só retorna depois que o servidor confirmou; qualquer problema vira exceção
+  // com mensagem clara, mostrada pelo modal. Cada gravação é um lote atômico: tudo ou nada.
+  const salvarReservas=async(geradas,isEdit,editandoSomente,opcoes={})=>{
+    const hojeISO=today();
+    const logHistorico=(dados)=>{setDoc(doc(db,"historico",uid()),dados).catch(e=>console.error("histórico:",e));};
+
+    if(isEdit){
+      const original=editando;
+      if(!isManager&&original.userId!==userProfile.uid)throw erroNegocio("Sem permissão para editar esta reserva.");
+      if(!isManager&&!podeEditar(original))throw erroNegocio("Prazo de edição vencido.");
+      const novo=geradas[0];
+      const recNova=novo.recorrencia||"unica";
+      const recOrig=original.recorrencia||"unica";
+      // Gera nova sequência quando: "esta e as seguintes" com recorrência, ou avulsa que virou recorrente
+      const gerarSerie=!editandoSomente&&recNova!=="unica"&&(escopoEdicao==="serie"||(escopoEdicao==="unica"&&recOrig!==recNova));
+      const apagarFuturas=gerarSerie&&escopoEdicao==="serie";
+      const inicioBase=novo.date>hojeISO?novo.date:hojeISO;
+      const dataFimSerie=gerarSerie
+        ?(opcoes.dataFimCustom||(original.semFim===false&&original.serieFim&&original.serieFim>=novo.date?original.serieFim:addMonths(inicioBase,6)))
+        :null;
+
+      // Garante que o período envolvido está carregado antes de checar conflitos
+      const todas=await carregarIntervalo(original.date<novo.date?original.date:novo.date,dataFimSerie||novo.date);
+
+      const mesmoGrupo=(x)=>x.userId===original.userId&&x.sala===original.sala&&x.horaInicio===original.horaInicio&&x.horaFim===original.horaFim&&(x.recorrencia||"unica")===recOrig;
+      const futurasAntigas=apagarFuturas
+        ?todas.filter(r=>r.id!==original.id&&r.date>=original.date&&!r.pago&&(original.serieId?r.serieId===original.serieId:mesmoGrupo(r)))
+        :[];
+      const ignorar=[original.id,...futurasAntigas.map(r=>r.id)];
+
+      const c=conflitoDetalhe(todas,{date:novo.date,sala:novo.sala,horaInicio:novo.horaInicio,horaFim:novo.horaFim},ignorar);
+      if(c)throw erroNegocio(`Conflito: ${c.userName||"outro profissional"} já tem reserva nessa sala em ${fmt(c.date)} das ${c.horaInicio} às ${c.horaFim}.`);
+
+      // Documento editado: parte do original (preserva pago, criadoEm etc.) e aplica as mudanças
+      const valorMudou=Number(original.valor||0)!==Number(novo.valor||0);
+      const mantido={...original};
+      if(valorMudou)["valorOriginal","desconto","tipoDesconto","justificativaDesconto"].forEach(k=>{delete mantido[k];});
+      let docEditado={...mantido,...novo,id:original.id};
+      if(editandoSomente){
+        docEditado.serieId=original.serieId||null;docEditado.serieInicio=original.serieInicio||null;docEditado.serieFim=original.serieFim||null;
+        if(original.semFim!==undefined)docEditado.semFim=original.semFim;
+        docEditado.excecao=true;
+      } else if(gerarSerie){
+        docEditado.serieId=uid();docEditado.serieInicio=novo.date;docEditado.serieFim=dataFimSerie;
+        docEditado.semFim=!opcoes.dataFimCustom&&original.semFim!==false;
+        delete docEditado.excecao;
+      } else {
+        // edição sem nova série: mantém o vínculo que a reserva já tinha
+        docEditado.serieId=original.serieId||null;docEditado.serieInicio=original.serieInicio||null;docEditado.serieFim=original.serieFim||null;
+        if(original.semFim!==undefined)docEditado.semFim=original.semFim;
+        if(original.excecao!==undefined)docEditado.excecao=original.excecao;else delete docEditado.excecao;
+      }
+      if(valorMudou)docEditado=aplicarDescontoPadrao(docEditado);else docEditado=cleanObj(docEditado);
+
+      // Novas ocorrências da série (a partir da data editada)
+      const novas=[];let puladas=0;
+      if(gerarSerie){
+        const intervalo=recNova==="quinzenal"?14:recNova==="mensal_rec"?null:7;
+        let d=intervalo?addDays(novo.date,intervalo):addMonths(novo.date,1);
+        let guarda=0;
+        while(d<=dataFimSerie&&guarda<500){
+          guarda++;
+          const ok=diaPermitido(d,novo.horaInicio).ok&&!conflito(todas,{date:d,sala:novo.sala,horaInicio:novo.horaInicio,horaFim:novo.horaFim},ignorar);
+          if(ok){
+            const {pago:_p,excecao:_e,...resto}=docEditado;
+            novas.push(cleanObj({...resto,id:uid(),date:d}));
+          } else puladas++;
+          d=intervalo?addDays(d,intervalo):addMonths(d,1);
+        }
+      }
+
+      const ops=[
+        {tipo:"set",id:docEditado.id,data:docEditado},
+        ...futurasAntigas.map(r=>({tipo:"delete",id:r.id})),
+        ...novas.map(n=>({tipo:"set",id:n.id,data:n})),
+      ];
+      await gravarLote(ops);
+      const sai=new Set(futurasAntigas.map(r=>r.id));
+      setReservas(prev=>[...prev.filter(r=>r.id!==docEditado.id&&!sai.has(r.id)),docEditado,...novas]);
+
+      logHistorico({tipo:"edicao",reservaId:String(original.id||""),userId:String(userProfile.uid||""),userName:String(userProfile.nome||userProfile.email||""),mudancas:[original.date!==novo.date?"data":"",original.horaInicio!==novo.horaInicio||original.horaFim!==novo.horaFim?"horario":"",original.sala!==novo.sala?"sala":"",original.modalidade!==novo.modalidade?"modalidade":"",recOrig!==recNova?"recorrencia":"",editandoSomente?"pontual":""].filter(Boolean).join(","),antesDate:String(original.date||""),antesInicio:String(original.horaInicio||""),antesFim:String(original.horaFim||""),antesSala:String(original.sala||""),antesModalidade:String(original.modalidade||"presencial"),antesRecorrencia:recOrig,depoisDate:String(novo.date||""),depoisInicio:String(novo.horaInicio||""),depoisFim:String(novo.horaFim||""),depoisSala:String(novo.sala||""),depoisModalidade:String(novo.modalidade||"presencial"),depoisRecorrencia:recNova,editadoEm:new Date().toISOString()});
+      return{aviso:puladas>0?`${puladas} data(s) da série ficaram de fora por conflito ou dia sem atendimento.`:""};
+    }
+
+    // ── Nova reserva ──
+    const recorrenciaGerada=geradas[0]?.recorrencia||"unica";
+    const ehSerie=recorrenciaGerada!=="unica";
+    const todas=await carregarIntervalo(geradas[0].date,geradas[geradas.length-1].date);
+
+    if(ehSerie){
+      // Verifica TODOS os horários antes de criar qualquer um
+      const datasConflito=geradas.filter(g=>{
+        if(!diaPermitido(g.date,g.horaInicio).ok)return false;
+        return conflito(todas,{date:g.date,sala:g.sala,horaInicio:g.horaInicio,horaFim:g.horaFim},[]);
+      }).map(g=>fmt(g.date));
+      if(datasConflito.length>0){
+        const tipoLabel=recorrenciaGerada==="semanal"?"semanal":recorrenciaGerada==="parceria"?"de parceria":"quinzenal";
+        throw erroNegocio(`Não é possível fazer esta reserva ${tipoLabel} pois o horário já está ocupado em ${datasConflito.length} data(s): ${datasConflito.slice(0,3).join(", ")}${datasConflito.length>3?` e mais ${datasConflito.length-3}...`:""}. Verifique a agenda ou use reserva avulsa nas datas disponíveis.`);
+      }
+    }
+    const geradasValidas=geradas
+      .filter(g=>diaPermitido(g.date,g.horaInicio).ok&&(ehSerie||!conflito(todas,{date:g.date,sala:g.sala,horaInicio:g.horaInicio,horaFim:g.horaFim},[])))
+      .map(g=>aplicarDescontoPadrao(g));
+    if(geradasValidas.length===0)throw erroNegocio("Nenhum horário disponível para criar a reserva. Verifique se o horário já está ocupado ou se é um dia sem atendimento.");
+
+    await gravarLote(geradasValidas.map(g=>({tipo:"set",id:g.id,data:g})));
+    setReservas(prev=>[...prev,...geradasValidas]);
+    logHistorico({tipo:"criacao",userId:String(userProfile.uid||""),userName:String(userProfile.nome||userProfile.email||""),date:String(geradas[0].date||""),horaInicio:String(geradas[0].horaInicio||""),horaFim:String(geradas[0].horaFim||""),sala:String(geradas[0].sala||""),modo:String(geradas[0].modo||"avulsa"),recorrencia:recorrenciaGerada,recorrenciaLabel:recorrenciaGerada==="semanal"?"Semanalmente":recorrenciaGerada==="quinzenal"?"Quinzenalmente":"Avulsa",totalGeradas:Number(geradas.length||1),criadoEm:new Date().toISOString()});
+    return{aviso:""};
   };
 
   const confirmarExcluir=async(opcao)=>{
     const r=excluindo;let ids=[];
+    // 'Todas' precisa do histórico completo do profissional; 'próximas' precisa do período à frente
+    const fonte=opcao==='somente'?reservas:(opcao==='todos'?await carregarReservasDoUsuario(r.userId):await carregarIntervalo(r.date,addMonths(r.date>today()?r.date:today(),7)));
     // Função auxiliar para encontrar reservas da mesma série por padrão (sem serieId)
     const mesmoGrupo=(x)=>x.userId===r.userId&&x.sala===r.sala&&x.horaInicio===r.horaInicio&&x.horaFim===r.horaFim;
     if(opcao==="somente"){
@@ -1144,9 +1263,9 @@ function AgendaView({reservas,setReservas,users,userProfile,config,isManager}){
       ids=[r.id];
     } else if(opcao==="proximos"){
       if(r.serieId){
-        ids=reservas.filter(x=>x.serieId===r.serieId&&x.date>=r.date&&!x.pago).map(x=>x.id);
+        ids=fonte.filter(x=>x.serieId===r.serieId&&x.date>=r.date&&!x.pago).map(x=>x.id);
       } else {
-        ids=reservas.filter(x=>mesmoGrupo(x)&&x.date>=r.date&&!x.pago).map(x=>x.id);
+        ids=fonte.filter(x=>mesmoGrupo(x)&&x.date>=r.date&&!x.pago).map(x=>x.id);
       }
       // Garantir que a própria reserva está incluída (mesmo se pago=true por engano)
       if(!ids.includes(r.id)&&!r.pago)ids=[r.id,...ids];
@@ -1154,21 +1273,17 @@ function AgendaView({reservas,setReservas,users,userProfile,config,isManager}){
     } else {
       // "Apagar todas": NUNCA apaga reservas pagas — histórico financeiro é protegido
       if(r.serieId){
-        ids=reservas.filter(x=>x.serieId===r.serieId&&!x.pago).map(x=>x.id);
+        ids=fonte.filter(x=>x.serieId===r.serieId&&!x.pago).map(x=>x.id);
       } else {
-        ids=reservas.filter(x=>mesmoGrupo(x)&&!x.pago).map(x=>x.id);
+        ids=fonte.filter(x=>mesmoGrupo(x)&&!x.pago).map(x=>x.id);
       }
-      const pagas=reservas.filter(x=>(r.serieId?x.serieId===r.serieId:mesmoGrupo(x))&&x.pago).length;
+      const pagas=fonte.filter(x=>(r.serieId?x.serieId===r.serieId:mesmoGrupo(x))&&x.pago).length;
       if(pagas>0)alert(`${pagas} reserva(s) já paga(s) foram mantidas no histórico financeiro.`);
       if(ids.length===0){alert("Nenhuma reserva encontrada para excluir. As reservas desta série podem já ter sido excluídas ou todas estão pagas.");setExcluindo(null);return;}
     }
     if(ids.length===0){alert("Nenhuma reserva encontrada para excluir.");setExcluindo(null);return;}
-    // writeBatch: até 500 deletes atômicos por batch — muito mais rápido que deleteDoc individual
-    for(let i=0;i<ids.length;i+=500){
-      const batch=writeBatch(db);
-      ids.slice(i,i+500).forEach(id=>batch.delete(doc(db,"reservas",id)));
-      await batch.commit();
-    }
+    // Lote atômico: só conclui quando o servidor confirma (ou falha com mensagem clara)
+    await gravarLote(ids.map(id=>({tipo:"delete",id})));
     setReservas(prev=>prev.filter(r=>!ids.includes(r.id)));
     setExcluindo(null);
   };
@@ -1177,27 +1292,24 @@ function AgendaView({reservas,setReservas,users,userProfile,config,isManager}){
     const r=cancelando;
     let paraCancel=[r];
     if(escopo==="proximos"){
-      if(r.serieId){
-        paraCancel=reservas.filter(x=>x.serieId===r.serieId&&x.date>=r.date);
-      } else {
-        paraCancel=reservas.filter(x=>
-          x.userId===r.userId&&x.sala===r.sala&&
-          x.horaInicio===r.horaInicio&&x.horaFim===r.horaFim&&
-          x.date>=r.date
-        );
-      }
+      const fonte=await carregarIntervalo(r.date,addMonths(r.date>today()?r.date:today(),7));
+      paraCancel=r.serieId
+        ?fonte.filter(x=>x.serieId===r.serieId&&x.date>=r.date)
+        :fonte.filter(x=>x.userId===r.userId&&x.sala===r.sala&&x.horaInicio===r.horaInicio&&x.horaFim===r.horaFim&&x.date>=r.date);
     }
-    // Executa tudo em paralelo
-    await Promise.all(paraCancel.map(async res=>{
-      const multaRes=escopo==="proximos"?calcMulta(res).multa:multa;
-      await Promise.all([
-        setDoc(doc(db,"historico",uid()),cleanObj({tipo:"cancelamento",reservaId:res.id,userId:res.userId,userName:res.userName,sala:res.sala,date:res.date,horaInicio:res.horaInicio,horaFim:res.horaFim,valor:res.valor||0,multa:multaRes||0,canceladoEm:new Date().toISOString(),escopo})),
-        deleteDoc(doc(db,"reservas",res.id)),
-        ...(multaRes>0?[setDoc(doc(db,"lancamentos",uid()),cleanObj({userId:res.userId,userName:res.userName,tipo:"multa_cancelamento",valor:multaRes,pago:false,date:res.date,horaInicio:res.horaInicio,horaFim:res.horaFim,sala:res.sala,modoOriginal:res.modo,descricao:`Multa de cancelamento - ${fmt(res.date)} ${res.horaInicio}–${res.horaFim}`,criadoEm:new Date().toISOString()}))]:[])
-      ]);
-    }));
-    const idsCancelados=paraCancel.map(r=>r.id);
-    setReservas(prev=>prev.filter(r=>!idsCancelados.includes(r.id)));
+    // Lotes atômicos (cada reserva gera até 3 gravações): só conclui quando o servidor confirma
+    for(let i=0;i<paraCancel.length;i+=100){
+      const batch=writeBatch(db);
+      paraCancel.slice(i,i+100).forEach(res=>{
+        const multaRes=escopo==="proximos"?calcMulta(res).multa:multa;
+        batch.set(doc(db,"historico",uid()),cleanObj({tipo:"cancelamento",reservaId:res.id,userId:res.userId,userName:res.userName,sala:res.sala,date:res.date,horaInicio:res.horaInicio,horaFim:res.horaFim,valor:res.valor||0,multa:multaRes||0,canceladoEm:new Date().toISOString(),escopo}));
+        batch.delete(doc(db,"reservas",res.id));
+        if(multaRes>0)batch.set(doc(db,"lancamentos",uid()),cleanObj({userId:res.userId,userName:res.userName,tipo:"multa_cancelamento",valor:multaRes,pago:false,date:res.date,horaInicio:res.horaInicio,horaFim:res.horaFim,sala:res.sala,modoOriginal:res.modo,descricao:`Multa de cancelamento - ${fmt(res.date)} ${res.horaInicio}–${res.horaFim}`,criadoEm:new Date().toISOString()}));
+      });
+      await comTimeout(batch.commit());
+    }
+    const idsCancelados=paraCancel.map(x=>x.id);
+    setReservas(prev=>prev.filter(x=>!idsCancelados.includes(x.id)));
     setCancelando(null);
   };
 
@@ -1224,9 +1336,10 @@ function AgendaView({reservas,setReservas,users,userProfile,config,isManager}){
       <Card style={{padding:12,marginBottom:12}}>
         <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:8}}>
           <button onClick={()=>navMes(-1)} style={{background:"none",border:"none",cursor:"pointer",fontSize:20,color:C.accent,fontWeight:700,padding:"4px 8px"}}>‹</button>
-          <span style={{fontWeight:700,color:C.text,fontSize:14}}>{MONTH_FULL[mesNav]} {anoNav}</span>
+          <span style={{fontWeight:700,color:C.text,fontSize:14}}>{MONTH_FULL[mesNav]} {anoNav}{carregandoMes&&<span style={{fontWeight:400,color:C.muted,fontSize:11,marginLeft:6}}>carregando...</span>}</span>
           <button onClick={()=>navMes(1)} style={{background:"none",border:"none",cursor:"pointer",fontSize:20,color:C.accent,fontWeight:700,padding:"4px 8px"}}>›</button>
         </div>
+        {erroMes&&<div style={{background:C.dangerLight,color:C.danger,borderRadius:8,padding:"6px 10px",fontSize:12,marginBottom:6}}>{erroMes}</div>}
         <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:1,marginBottom:4}}>
           {diasLabel.map((d,i)=><div key={i} style={{textAlign:"center",fontSize:10,color:C.muted,fontWeight:600,padding:"2px 0"}}>{d}</div>)}
         </div>
@@ -1642,13 +1755,14 @@ function DashboardView({reservas,lancamentos,users,config}){
 }
 
 
-function CobrancasView({reservas,setReservas,lancamentos,setLancamentos,users,config}){
+function CobrancasView({reservas,setReservas,lancamentos,setLancamentos,users,config,carregarIntervalo}){
   const salas=config.salas||[];
   const[mes,setMes]=useState(new Date().getMonth());
   const[ano,setAno]=useState(new Date().getFullYear());
   const[filtroPro,setFiltroPro]=useState("");
 
   const mesStr=`${ano}-${String(mes+1).padStart(2,"0")}`;
+  const{carregando:carregandoMes,erroCarga:erroMes}=useIntervalo(carregarIntervalo,`${mesStr}-01`,`${mesStr}-31`);
   const modoLabel={avulsa:"Hora Avulsa",periodo:"Período",mensal:"Mensal"};
 
   const lista=reservas.filter(r=>(r.date?.slice(0,7)===mesStr)||(r.modo==="mensal"&&r.mesMensal===mesStr));
@@ -1886,6 +2000,8 @@ ${linhas}
         <h2 style={{margin:0,color:C.text,fontSize:22,fontWeight:800}}>Cobranças</h2>
         <Btn onClick={()=>setModalRelatorio(true)}>📄 Relatório</Btn>
       </div>
+      {carregandoMes&&<div style={{fontSize:12,color:C.muted,marginBottom:8}}>⏳ Carregando dados do mês...</div>}
+      {erroMes&&<div style={{background:C.dangerLight,color:C.danger,borderRadius:8,padding:"6px 10px",fontSize:12,marginBottom:8}}>{erroMes}</div>}
 
       {/* Modal relatório */}
       {modalRelatorio&&(
@@ -2048,7 +2164,7 @@ ${linhas}
 
 
 
-function ProfissionaisView({users,setUsers,reservas,setReservas}){
+function ProfissionaisView({users,setUsers,reservas,setReservas,carregarIntervalo,carregarReservasDoUsuario}){
   const[modal,setModal]=useState(false);
   const[editando,setEditando]=useState(null);
   const[form,setForm]=useState({nome:"",email:"",senha:"",role:"professional",color:"#4A7C4E"});
@@ -2060,30 +2176,6 @@ function ProfissionaisView({users,setUsers,reservas,setReservas}){
   const[merging,setMerging]=useState(false);
   const[estendendo,setEstendendo]=useState(false);
   const[resultadoExtensao,setResultadoExtensao]=useState(null); // {series, criadas}
-  const[limpando,setLimpando]=useState(false);
-
-  // Limpa todas as reservas de janeiro/2027 em diante (manutenção de emergência)
-  const limparReservasFuturas=async()=>{
-    const corte="2027-01-01";
-    const paraApagar=reservas.filter(r=>r.date>=corte&&!r.pago);
-    if(paraApagar.length===0){alert("Nenhuma reserva não-paga encontrada a partir de janeiro de 2027.");return;}
-    if(!window.confirm(`Isso vai apagar ${paraApagar.length} reservas a partir de ${corte} (somente não-pagas).\n\nAs reservas de dezembro serão mantidas.\n\nDeseja continuar?`))return;
-    setLimpando(true);
-    try{
-      const ids=paraApagar.map(r=>r.id);
-      // Criar todos os batches e disparar em paralelo
-      const batches=[];
-      for(let i=0;i<ids.length;i+=500){
-        const batch=writeBatch(db);
-        ids.slice(i,i+500).forEach(id=>batch.delete(doc(db,"reservas",id)));
-        batches.push(batch);
-      }
-      await Promise.all(batches.map(b=>b.commit()));
-      setReservas(prev=>prev.filter(r=>!ids.includes(r.id)));
-      alert(`✅ ${ids.length} reservas apagadas. Agora clique em "Estender agora" para recriar as séries por 6 meses.`);
-    }catch(e){alert("Erro: "+e.message);}
-    setLimpando(false);
-  };
 
   // Espelha cada horário recorrente existente até 6 meses a partir de hoje
   const estenderSeries=async()=>{
@@ -2094,7 +2186,9 @@ function ProfissionaisView({users,setUsers,reservas,setReservas}){
       const addMonths=(dateStr,n)=>{const d=new Date(dateStr+"T12:00:00Z");d.setUTCMonth(d.getUTCMonth()+n);return d.toISOString().slice(0,10);};
       const hoje=new Date().toISOString().slice(0,10);
       const dataLimite=addMonths(hoje,6);
-      const recorrentes=reservas.filter(r=>r.date&&(r.recorrencia==="semanal"||r.recorrencia==="quinzenal"||r.recorrencia==="parceria"));
+      // Garante que o período inteiro (hoje até 7 meses) está carregado e usa a lista mais recente
+      const todas=await carregarIntervalo(hoje,addMonths(hoje,7));
+      const recorrentes=todas.filter(r=>r.date&&(r.recorrencia==="semanal"||r.recorrencia==="quinzenal"||r.recorrencia==="parceria"));
       // Cada horário (sala + hora + profissional) é uma série própria, mesmo que compartilhem serieId
       const grupos={};
       for(const r of recorrentes){
@@ -2130,9 +2224,9 @@ function ProfissionaisView({users,setUsers,reservas,setReservas}){
       const dias=["domingo","segunda","terça","quarta","quinta","sexta","sábado"];
       const chave=r=>`${r.userId||r.userName||"?"}|${r.sala}|${r.horaInicio}|${new Date(r.date+"T12:00:00").getDay()}`;
       const longe=addDays(hoje,60);
-      const comContinuacao=new Set([...reservas,...novas].filter(r=>r.date>=longe).map(chave));
+      const comContinuacao=new Set([...todas,...novas].filter(r=>r.date>=longe).map(chave));
       const faltando={};
-      for(const r of reservas){
+      for(const r of todas){
         if(r.date<hoje||r.date>addDays(hoje,28))continue;
         const k=chave(r);
         if(comContinuacao.has(k)||faltando[k])continue;
@@ -2157,11 +2251,11 @@ function ProfissionaisView({users,setUsers,reservas,setReservas}){
           batch.set(ref,cleanObj(r));
           comIds.push({...r,id:ref.id});
         });
-        await batch.commit();
+        await comTimeout(batch.commit());
       }
       setReservas(prev=>[...prev,...comIds]);
       setResultadoExtensao({series:seriesExtendidas,criadas:novas.length});
-    }catch(e){alert("Erro ao estender séries: "+e.message);}
+    }catch(e){alert("Não foi possível estender as séries.\n\n"+msgErro(e));}
     setEstendendo(false);
   };
 
@@ -2195,7 +2289,8 @@ function ProfissionaisView({users,setUsers,reservas,setReservas}){
         // Se tem desconto padrão configurado, oferece aplicar retroativamente
         const desc=Number(form.desconto||0);
         if(desc>0){
-          const resDoProf=reservas.filter(r=>r.userId===docId&&!r.pago);
+          const todasDoProf=await carregarReservasDoUsuario(docId);
+          const resDoProf=todasDoProf.filter(r=>r.userId===docId&&!r.pago);
           if(resDoProf.length>0)setModalDescPadrão({u:limpo,count:resDoProf.length,docId});
         }
       } else {
@@ -2219,7 +2314,8 @@ function ProfissionaisView({users,setUsers,reservas,setReservas}){
     setAplicando(true);
     const{u,docId}=modalDescPadrão;
     const desc=Number(u.desconto||0);
-    const resDoProf=reservas.filter(r=>r.userId===docId&&!r.pago);
+    const todasDoProf=await carregarReservasDoUsuario(docId);
+    const resDoProf=todasDoProf.filter(r=>r.userId===docId&&!r.pago);
     for(const r of resDoProf){
       const valorOrig=Number(r.valorOriginal||r.valor||0);
       const novoValor=+(valorOrig*(1-desc/100)).toFixed(2);
@@ -2244,8 +2340,10 @@ function ProfissionaisView({users,setUsers,reservas,setReservas}){
     const{manter,remover}=modalDuplic;
     const uidManter=manter.uid||manter.id;
     const uidRemover=remover.uid||remover.id;
-    const resDoRemovido=reservas.filter(r=>r.userId===uidRemover);
-    const resDoMantido=reservas.filter(r=>r.userId===uidManter);
+    await carregarReservasDoUsuario(uidRemover);
+    const todasReservas=await carregarReservasDoUsuario(uidManter);
+    const resDoRemovido=todasReservas.filter(r=>r.userId===uidRemover);
+    const resDoMantido=todasReservas.filter(r=>r.userId===uidManter);
     // Verifica conflitos antes de migrar: reserva do removido no mesmo slot do mantido
     const conflitos=resDoRemovido.filter(r=>
       resDoMantido.some(m=>m.date===r.date&&m.sala===r.sala&&horaParaMin(m.horaInicio)<horaParaMin(r.horaFim)&&horaParaMin(m.horaFim)>horaParaMin(r.horaInicio))
@@ -2303,15 +2401,6 @@ function ProfissionaisView({users,setUsers,reservas,setReservas}){
           </div>
           <Btn onClick={estenderSeries} disabled={estendendo} style={{flexShrink:0}}>
             {estendendo?"Processando...":"Estender agora"}
-          </Btn>
-        </div>
-        <div style={{borderTop:`1px solid ${C.accent}33`,marginTop:12,paddingTop:12,display:"flex",alignItems:"center",gap:12,flexWrap:"wrap"}}>
-          <div style={{flex:1,minWidth:0}}>
-            <div style={{fontSize:13,fontWeight:700,color:C.danger}}>🗑️ Limpar reservas futuras (manutenção)</div>
-            <div style={{fontSize:12,color:C.textMid,marginTop:2}}>Apaga todas as reservas não-pagas de janeiro de 2027 em diante. Use antes de "Estender agora" para recriar com 6 meses.</div>
-          </div>
-          <Btn variant="danger" onClick={limparReservasFuturas} disabled={limpando} style={{flexShrink:0}}>
-            {limpando?"Limpando...":"Limpar jan/2027+"}
           </Btn>
         </div>
       </Card>
@@ -2705,7 +2794,7 @@ function HistoricoView({historico,users,reservas}){
 
 
 
-function FinanceiroView({reservas,lancamentos,setLancamentos,despesas,setDespesas,config}){
+function FinanceiroView({reservas,lancamentos,setLancamentos,despesas,setDespesas,config,carregarIntervalo}){
   const[mes,setMes]=useState(new Date().getMonth());
   const[ano,setAno]=useState(new Date().getFullYear());
   const[modal,setModal]=useState(false);
@@ -2715,6 +2804,7 @@ function FinanceiroView({reservas,lancamentos,setLancamentos,despesas,setDespesa
   const CATEGORIAS=["Aluguel","Água / Luz / Gás","Cartão de crédito","Internet","Material","Manutenção","Outros"];
 
   const mesStr=`${ano}-${String(mes+1).padStart(2,"0")}`;
+  const{carregando:carregandoMes,erroCarga:erroMes}=useIntervalo(carregarIntervalo,`${mesStr}-01`,`${mesStr}-31`);
   const navMes=(dir)=>{
     if(dir===-1&&mes===0){setMes(11);setAno(a=>a-1);}
     else if(dir===1&&mes===11){setMes(0);setAno(a=>a+1);}
@@ -2802,6 +2892,8 @@ function FinanceiroView({reservas,lancamentos,setLancamentos,despesas,setDespesa
   return(
     <div>
       <h2 style={{margin:"0 0 8px",color:C.text,fontSize:22,fontWeight:800}}>Financeiro</h2>
+      {carregandoMes&&<div style={{fontSize:12,color:C.muted,marginBottom:8}}>⏳ Carregando dados do mês...</div>}
+      {erroMes&&<div style={{background:C.dangerLight,color:C.danger,borderRadius:8,padding:"6px 10px",fontSize:12,marginBottom:8}}>{erroMes}</div>}
       <p style={{color:C.muted,fontSize:13,margin:"0 0 20px"}}>Fluxo de caixa da clínica — entradas e saídas.</p>
 
       {/* Navegação por mês */}
@@ -2931,7 +3023,20 @@ function FinanceiroView({reservas,lancamentos,setLancamentos,despesas,setDespesa
 export default function App(){
   const[authUser,setAuthUser]=useState(undefined);
   const[userProfile,setUserProfile]=useState(null);
-  const[reservas,setReservas]=useState([]);
+  const[reservas,setReservasState]=useState([]);
+  // Espelho síncrono da lista: permite que funções assíncronas leiam sempre a versão mais recente
+  const reservasRef=useRef([]);
+  const setReservas=useCallback((upd)=>{
+    const novo=typeof upd==="function"?upd(reservasRef.current):upd;
+    reservasRef.current=novo;
+    setReservasState(novo);
+  },[]);
+  const janelaRef=useRef({ini:null,fim:null}); // período de datas já carregado (inclusive)
+  const filaRef=useRef(Promise.resolve());    // serializa as buscas para não duplicar leituras
+  const[histOk,setHistOk]=useState(false);
+  const[despOk,setDespOk]=useState(false);
+  const[erroGeral,setErroGeral]=useState("");
+  const[tentativa,setTentativa]=useState(0);
   const[users,setUsers]=useState([]);
   const[lancamentos,setLancamentos]=useState([]);
   const[historico,setHistorico]=useState([]);
@@ -2954,28 +3059,88 @@ export default function App(){
     return unsub;
   },[]);
 
+  // Garante que as reservas entre ini e fim (AAAA-MM-DD, inclusive) estão carregadas.
+  // Devolve sempre a lista completa e atualizada.
+  const carregarIntervalo=useCallback((ini,fim)=>{
+    const exec=async()=>{
+      const j=janelaRef.current;
+      if(!j.ini)return reservasRef.current;
+      const col=collection(db,"reservas");
+      const consultas=[];
+      if(ini<j.ini)consultas.push(query(col,where("date",">=",ini),where("date","<",j.ini)));
+      if(fim>j.fim)consultas.push(query(col,where("date",">",j.fim),where("date","<=",fim)));
+      if(consultas.length===0)return reservasRef.current;
+      const lotes=await Promise.all(consultas.map(buscarReservas));
+      setReservas(prev=>mesclarReservas(lotes.flat(),prev)); // o que já está na tela prevalece
+      janelaRef.current={ini:ini<j.ini?ini:j.ini,fim:fim>j.fim?fim:j.fim};
+      return reservasRef.current;
+    };
+    const p=filaRef.current.then(exec);
+    filaRef.current=p.catch(()=>{});
+    return p;
+  },[setReservas]);
+
+  // Carrega todo o histórico de reservas de um profissional (ações de gestor que precisam do passado)
+  const carregarReservasDoUsuario=useCallback((uidUser)=>{
+    const p=filaRef.current.then(async()=>{
+      if(!uidUser)return reservasRef.current;
+      const docs=await buscarReservas(query(collection(db,"reservas"),where("userId","==",uidUser)));
+      setReservas(prev=>mesclarReservas(docs,prev));
+      return reservasRef.current;
+    });
+    filaRef.current=p.catch(()=>{});
+    return p;
+  },[setReservas]);
+
   useEffect(()=>{
-    if(!authUser)return;
-    // Carrega TUDO de uma vez — nenhuma tela filha busca dados próprios
+    if(!authUser||!userProfile)return;
+    let cancelado=false;
+    const gestor=userProfile.role==="manager";
     const carregar=async()=>{
-      const[res,usrs,lanc,hist,desp,cfgSnap]=await Promise.all([
-        fetchCollection("reservas"),
-        fetchCollection("users"),
-        fetchCollection("lancamentos"),
-        fetchCollection("historico"),
-        fetchCollection("despesas"),
-        getDoc(doc(db,"config","main")),
-      ]);
-      setReservas(res);
-      setUsers(usrs);
-      setLancamentos(lanc);
-      setHistorico(hist);
-      setDespesas(desp);
-      if(cfgSnap.exists())setConfig(cfgSnap.data());
-      setLoadingData(false);
+      try{
+        setErroGeral("");
+        setLoadingData(true);
+        // Janela inicial: 2 meses para trás e 7 meses para frente (séries vão até 6 meses)
+        const hoje=today();
+        const ini=addMonths(hoje.slice(0,7)+"-01",-2);
+        const fim=addMonths(hoje,7);
+        const col=collection(db,"reservas");
+        const[resJanela,usrs,lanc,cfgSnap,extras]=await Promise.all([
+          buscarReservas(query(col,where("date",">=",ini),where("date","<=",fim))),
+          fetchCollection("users"),
+          // gestor vê tudo; profissional só os próprios lançamentos
+          gestor?fetchCollection("lancamentos"):comTimeout(getDocs(query(collection(db,"lancamentos"),where("userId","==",userProfile.uid)))).then(s=>s.docs.map(d=>({id:d.id,...d.data()}))),
+          getDoc(doc(db,"config","main")),
+          // gestor: reservas "mensal" (podem ter data fora do mês); profissional: todo o histórico dele (tela Pendências)
+          buscarReservas(gestor?query(col,where("modo","==","mensal")):query(col,where("userId","==",userProfile.uid))),
+        ]);
+        if(cancelado)return;
+        janelaRef.current={ini,fim};
+        setReservas(mesclarReservas(resJanela,extras));
+        setUsers(usrs);
+        setLancamentos(lanc);
+        if(cfgSnap.exists())setConfig(cfgSnap.data());
+        setLoadingData(false);
+      }catch(e){
+        console.error(e);
+        if(!cancelado)setErroGeral(msgErro(e));
+      }
     };
     carregar();
-  },[authUser]);
+    return()=>{cancelado=true;};
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[authUser,userProfile?.uid,userProfile?.role,tentativa]);
+
+  // Histórico e despesas só são baixados quando o gestor abre a tela correspondente
+  useEffect(()=>{
+    if(!userProfile||userProfile.role!=="manager")return;
+    if(view==="historico"&&!histOk){
+      fetchCollection("historico").then(h=>{setHistorico(h);setHistOk(true);}).catch(e=>setErroGeral(msgErro(e)));
+    }
+    if(view==="financeiro"&&!despOk){
+      fetchCollection("despesas").then(d=>{setDespesas(d);setDespOk(true);}).catch(e=>setErroGeral(msgErro(e)));
+    }
+  },[view,userProfile,histOk,despOk]);
 
   useEffect(()=>{
     if(userProfile)setView(userProfile.role==="manager"?"dashboard":"agenda");
@@ -2985,7 +3150,17 @@ export default function App(){
 
   if(authUser===undefined)return<div style={{minHeight:"100vh",background:C.bg,display:"flex",alignItems:"center",justifyContent:"center",color:C.muted,fontFamily:"system-ui"}}>Carregando...</div>;
   if(!authUser||!userProfile)return<LoginScreen onLogin={()=>{}}/>;
+  if(loadingData&&erroGeral)return(
+    <div style={{minHeight:"100vh",background:C.bg,display:"flex",alignItems:"center",justifyContent:"center",fontFamily:"system-ui",padding:24}}>
+      <div style={{maxWidth:420,textAlign:"center"}}>
+        <div style={{fontSize:16,fontWeight:700,color:C.danger,marginBottom:8}}>Não foi possível carregar os dados</div>
+        <div style={{fontSize:14,color:C.textMid,marginBottom:16}}>{erroGeral}</div>
+        <Btn onClick={()=>setTentativa(t=>t+1)}>Tentar de novo</Btn>
+      </div>
+    </div>
+  );
   if(loadingData)return<div style={{minHeight:"100vh",background:C.bg,display:"flex",alignItems:"center",justifyContent:"center",color:C.muted,fontFamily:"system-ui"}}>Carregando dados...</div>;
+  const telaCarregando=<div style={{padding:40,textAlign:"center",color:C.muted,fontSize:14}}>Carregando...</div>;
 
   const navManager=[{id:"dashboard",icon:"📊",label:"Dashboard"},{id:"agenda",icon:"📅",label:"Agenda"},{id:"cobrancas",icon:"💰",label:"Cobranças"},{id:"financeiro",icon:"💵",label:"Financeiro"},{id:"historico",icon:"📋",label:"Histórico"},{id:"profissionais",icon:"👥",label:"Profissionais"},{id:"configuracoes",icon:"⚙️",label:"Config"}];
   const navPro=[{id:"agenda",icon:"📅",label:"Reservar"},{id:"pendencias",icon:"💰",label:"Pendências"}];
@@ -3020,12 +3195,13 @@ export default function App(){
       {/* Conteúdo */}
       <div style={{padding:"12px 12px",maxWidth:900,margin:"0 auto"}}>
         {view==="dashboard"&&isManager&&<DashboardView reservas={reservas} lancamentos={lancamentos} users={users} config={config}/>}
-        {view==="agenda"&&<AgendaView reservas={reservas} setReservas={setReservas} users={users} userProfile={userProfile} config={config} isManager={isManager}/>}
-        {view==="cobrancas"&&isManager&&<CobrancasView reservas={reservas} setReservas={setReservas} lancamentos={lancamentos} setLancamentos={setLancamentos} users={users} config={config}/>}
+        {erroGeral&&<div style={{background:C.dangerLight,color:C.danger,border:`1px solid ${C.danger}33`,borderRadius:8,padding:"8px 12px",fontSize:13,marginBottom:12}}>{erroGeral}</div>}
+        {view==="agenda"&&<AgendaView reservas={reservas} setReservas={setReservas} users={users} userProfile={userProfile} config={config} isManager={isManager} carregarIntervalo={carregarIntervalo} carregarReservasDoUsuario={carregarReservasDoUsuario}/>}
+        {view==="cobrancas"&&isManager&&<CobrancasView reservas={reservas} setReservas={setReservas} lancamentos={lancamentos} setLancamentos={setLancamentos} users={users} config={config} carregarIntervalo={carregarIntervalo}/>}
         {view==="pendencias"&&!isManager&&<PendenciasView userProfile={userProfile} reservas={reservas} lancamentos={lancamentos} config={config}/>}
-        {view==="financeiro"&&isManager&&<FinanceiroView reservas={reservas} lancamentos={lancamentos} despesas={despesas} setDespesas={setDespesas} lancamentosAll={lancamentos} setLancamentos={setLancamentos} config={config}/>}
-        {view==="historico"&&isManager&&<HistoricoView historico={historico} users={users} reservas={reservas}/>}
-        {view==="profissionais"&&isManager&&<ProfissionaisView users={users} setUsers={setUsers} reservas={reservas} setReservas={setReservas}/>}
+        {view==="financeiro"&&isManager&&(despOk?<FinanceiroView reservas={reservas} lancamentos={lancamentos} despesas={despesas} setDespesas={setDespesas} lancamentosAll={lancamentos} setLancamentos={setLancamentos} config={config} carregarIntervalo={carregarIntervalo}/>:telaCarregando)}
+        {view==="historico"&&isManager&&(histOk?<HistoricoView historico={historico} users={users} reservas={reservas}/>:telaCarregando)}
+        {view==="profissionais"&&isManager&&<ProfissionaisView users={users} setUsers={setUsers} reservas={reservas} setReservas={setReservas} carregarIntervalo={carregarIntervalo} carregarReservasDoUsuario={carregarReservasDoUsuario}/>}
         {view==="configuracoes"&&isManager&&<ConfigView config={config} setConfig={setConfig}/>}
       </div>
     </div>
