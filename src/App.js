@@ -22,7 +22,7 @@ const LOGO_VERDE = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEB
 const LOGO_AMARELO = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAA8ADwDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD6pooooAKKKjnnit0DTSLGpIALHHNJtJXY0m9ESUUUUxBRRRQAUUUUAV765S1gLOwBOQvIGTjPeuK1e6e/upWSRpIIhlN3GF7mug8TwNO9iApKiQ7sEA9M8Z4zwaxSsYupVgDb/KYRNswJOMjg9D+leBmc51JultFW+en9fgepg4xhHn6l/QNTngQw3it9nQD96f8AlnnoD7V1AORkdK4eCVIoHt5J4XAzIySAlXf0JHJx+VdlZArZwBhhhGoI98V1ZZWlKPs272/qxhjIJS5krXJqKKK9U4gqG8uEtLaSeQMVQZwoyT6AVNUF/b/a7SWHfsLDhsZ2nqDj60AUb6+024hnt7uQAIQsqkHKMduOR3y6/nWLFBbWWoSxPqAKwNtZZIzlSyEjB+n4dqkvNKh8y4S5vrkSSP5sjJbt8x+U4BAPy/KvHPTrTL21tJpnu47m4dLmX96DE3Ax/Dx/u/ka56uFpVZKc1qjWFacE4xejGWNrpdncq15fLI6fMECEDgMcn1/1bflXUR31vJMkKSAyuGIUgg/LgN+W4fnXLSaXZsUaS8uWeSMjJtWI5RlJxjj/WN+ftW1Y6YPtkN8LlmUB9iCPYMPycg89QMfSnQw9PDx5aasKpVnVd5s2KKKK3MwooooAKKKKACiiigAooooA//Z";
 
 const DEFAULT_CONFIG={
-  valorHoraAvulsa:38,valorHoraFixa:33,valorHoraQuinzenal:38,valorParceria:50,nomeClinica:"Casa Aquarela",horaInicio:"08:00",horaFim:"21:00",
+  valorHoraAvulsa:38,valorHoraFixa:33,valorHoraQuinzenal:38,valorParceria:50,pixChave:"yasminmendes08@gmail.com",pixTitular:"Yasmin Mendes Lima",nomeClinica:"Casa Aquarela",horaInicio:"08:00",horaFim:"21:00",
   salas:[
     {id:"sala1",label:"Sala 1",cor:"#B5590A",corLight:"#FDEFD8"},
     {id:"sala2",label:"Sala 2",cor:"#4A7C4E",corLight:"#E8F5E9"},
@@ -111,7 +111,48 @@ const vencimentoMes=(mesStr)=>{
   const [ano,mes]=mesStr.split("-").map(Number);
   const proximoMes=mes===12?1:mes+1;
   const proximoAno=mes===12?ano+1:ano;
-  return `${proximoAno}-${String(proximoMes).padStart(2,"0")}-05`;
+  return `${proximoAno}-${String(proximoMes).padStart(2,"0")}-10`;
+};
+
+// ---------- Cobrança: contas e mensagens compartilhadas (gestor e profissional veem o mesmo valor) ----------
+const hojeLocal=()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;};
+const primeiroNome=(n="")=>(String(n).trim().split(/\s+/)[0]||"");
+const mesAnterior=(mesStr,n=1)=>{const[a,m]=mesStr.split("-").map(Number);const d=new Date(a,m-1-n,1);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}`;};
+const nomeMesAno=(mesStr)=>{const[a,m]=mesStr.split("-").map(Number);return `${MONTH_FULL[m-1]}/${a}`;};
+const pixInfo=(config)=>({chave:String(config?.pixChave||DEFAULT_CONFIG.pixChave||"").trim(),titular:String(config?.pixTitular||DEFAULT_CONFIG.pixTitular||"").trim()});
+const normalizarWhatsApp=(tel)=>{let d=String(tel||"").replace(/\D/g,"");if(d.startsWith("00"))d=d.slice(2);if(d.length===10||d.length===11)d="55"+d;return((d.length===12||d.length===13)&&d.startsWith("55"))?d:"";};
+const linkWhatsApp=(tel,texto)=>{const n=normalizarWhatsApp(tel);return n?`https://wa.me/${n}?text=${encodeURIComponent(texto)}`:"";};
+const escHtml=(t)=>String(t==null?"":t).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+const copiarTexto=async(texto)=>{
+  try{await navigator.clipboard.writeText(texto);return true;}catch(e){
+    try{const ta=document.createElement("textarea");ta.value=texto;ta.style.position="fixed";ta.style.opacity="0";document.body.appendChild(ta);ta.select();const ok=document.execCommand("copy");document.body.removeChild(ta);return ok;}catch(e2){return false;}
+  }
+};
+// Mesma conta do relatório de Cobranças: desconto por volume de horas + multas - o que já foi pago
+const calcCobrancaUsuario=(userId,mesStr,reservas,lancamentos,config)=>{
+  const rs=reservas.filter(r=>r.userId===userId&&(r.date?.slice(0,7)===mesStr||(r.modo==="mensal"&&r.mesMensal===mesStr)));
+  const ms=lancamentos.filter(l=>l.userId===userId&&((l.date?.slice(0,7)===mesStr)||(l.criadoEm?.slice(0,7)===mesStr)));
+  const totalRes=rs.reduce((s,r)=>s+Number(r.valor||0),0);
+  const totalMul=ms.reduce((s,l)=>s+Number(l.valor||0),0);
+  const pagoRes=rs.filter(r=>r.pago).reduce((s,r)=>s+Number(r.valor||0),0);
+  const pagoMul=ms.filter(l=>l.pago||l.valor===0).reduce((s,l)=>s+Number(l.valor||0),0);
+  const horasTotais=rs.reduce((s,r)=>(r.horaInicio&&r.horaFim)?s+calcHoras(r.horaInicio,r.horaFim):s,0);
+  const faixas=(config?.faixasDescontoVolume||DEFAULT_CONFIG.faixasDescontoVolume).slice().sort((a,b)=>b.horas-a.horas);
+  const faixaAtingida=faixas.find(x=>horasTotais>=x.horas)||null;
+  const descontoVolumePct=faixaAtingida?faixaAtingida.pct:0;
+  const totalResComDesconto=faixaAtingida?+(totalRes*(1-descontoVolumePct/100)).toFixed(2):totalRes;
+  const total=totalRes+totalMul;
+  const pago=pagoRes+pagoMul;
+  const valorFinal=faixaAtingida?totalResComDesconto+totalMul:total;
+  const pendente=Math.max(0,+(valorFinal-pago).toFixed(2));
+  return{reservas:rs,multas:ms,totalRes,totalMul,total,pago,horasTotais,faixaAtingida,descontoVolumePct,totalResComDesconto,valorFinal,pendente};
+};
+const msgCobranca=({nome,mesStr,valor,config})=>{
+  const venc=vencimentoMes(mesStr);
+  const{chave,titular}=pixInfo(config);
+  const linhaVenc=hojeLocal()>venc?`Vencimento: ${fmt(venc)} (já passou)`:`Vencimento: ${fmt(venc)}`;
+  const linhaPix=chave?`\n\nPix (e-mail): ${chave}${titular?`\nConfira se aparece o nome ${titular} antes de confirmar.`:""}`:"";
+  return `Olá, ${primeiroNome(nome)}! Tudo bem?\n\nPassando para enviar o fechamento de ${nomeMesAno(mesStr)} na ${config?.nomeClinica||"Casa Aquarela"}.\n\nValor: ${fmtR(valor)}\n${linhaVenc}${linhaPix}\n\nQualquer dúvida é só me chamar. Obrigado!`;
 };
 
 
@@ -443,6 +484,7 @@ function ModalReserva({onClose,onSave,reservas,config,userProfile,editando,inici
       userName:(users?.find(u=>u.uid===profSel)?.nome||userProfile.displayName||userProfile.nome||userProfile.email||""),
       userColor:(users?.find(u=>u.uid===profSel)?.color||userProfile.color||"#4A7C4E"),
       modalidade:modalidade||"presencial",
+      notes:(notes||"").trim(),
       recorrencia:recorrenciaFinal,
       // Quando edita só esta ocorrência, mantém o serieId mas marca como exceção
       serieId:editandoSomente?(editando.serieId||null):null,
@@ -927,6 +969,7 @@ function ModalAcoes({reserva,onClose,onEditar,onCancelar,onExcluir,onDesconto,is
         <div style={{fontSize:13,color:C.textMid,marginBottom:3}}>📅 {fmt(reserva.date)} · {reserva.horaInicio}–{reserva.horaFim}</div>
         <div style={{fontSize:13,color:C.textMid,marginBottom:3}}>🏢 {salas?.find(s=>s.id===reserva.sala)?.label||reserva.sala}</div>
         <div style={{fontSize:13,color:C.textMid,marginBottom:3}}>{reserva.modalidade==="online"?"💻 Online":"🏢 Presencial"}</div>
+        {reserva.notes&&<div style={{fontSize:13,color:C.textMid,marginBottom:3}}>📝 {reserva.notes}</div>}
         {(()=>{
           const rec=reserva.recorrencia;
           const rotulo={semanal:"Semanal",quinzenal:"Quinzenal",parceria:"Parceria",mensal_rec:"Mensal"}[rec]||"Avulsa";
@@ -1573,6 +1616,120 @@ function PendenciasView({userProfile,reservas,lancamentos,config}){
 }
 
 
+function InicioProView({userProfile,reservas,lancamentos,config,irParaAgenda,irParaPendencias}){
+  const salas=config.salas||[];
+  const hoje=hojeLocal();
+  const mesAtual=hoje.slice(0,7);
+  const mesPrev=mesAnterior(mesAtual,1);
+  const calc=(m)=>calcCobrancaUsuario(userProfile.uid,m,reservas,lancamentos,config);
+  const prev=calc(mesPrev);
+  const atual=calc(mesAtual);
+  const antigos=[2,3,4,5,6].map(n=>mesAnterior(mesAtual,n)).map(m=>({m,c:calc(m)})).filter(x=>x.c.pendente>0);
+  const{chave,titular}=pixInfo(config);
+  const[copiado,setCopiado]=useState(false);
+  const copiar=async()=>{
+    const ok=await copiarTexto(chave);
+    if(ok){setCopiado(true);setTimeout(()=>setCopiado(false),2500);}
+    else alert("Não consegui copiar automaticamente. A chave Pix é: "+chave);
+  };
+  const diasSem=["Dom","Seg","Ter","Qua","Qui","Sex","Sáb"];
+  const fim7=addDays(hoje,6);
+  const proximas=reservas
+    .filter(r=>r.userId===userProfile.uid&&r.date&&r.date>=hoje&&r.date<=fim7&&r.status!=="cancelado")
+    .sort((a,b)=>a.date.localeCompare(b.date)||(a.horaInicio||"").localeCompare(b.horaInicio||""));
+
+  const cartaoMes=(mesStr,c,titulo,emAndamento)=>{
+    const venc=vencimentoMes(mesStr);
+    const vencido=hoje>venc;
+    const temMov=c.reservas.length>0||c.multas.length>0;
+    if(!temMov)return(
+      <div style={{background:C.surfaceAlt,borderRadius:12,padding:14,marginBottom:12}}>
+        <div style={{fontSize:13,fontWeight:700,color:C.textMid}}>{titulo}</div>
+        <div style={{fontSize:13,color:C.muted,marginTop:2}}>Sem reservas neste mês.</div>
+      </div>
+    );
+    const quitado=c.pendente<=0;
+    const cor=quitado?C.success:(vencido&&!emAndamento)?C.danger:C.warning;
+    const fundo=quitado?C.successLight:(vencido&&!emAndamento)?C.dangerLight:C.warningLight;
+    return(
+      <div style={{background:fundo,border:`1px solid ${cor}33`,borderRadius:12,padding:16,marginBottom:12}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}>
+          <div style={{fontSize:13,fontWeight:700,color:C.textMid}}>{titulo}</div>
+          {quitado
+            ?<Badge label="✓ Quitado" bg={C.successLight} color={C.success}/>
+            :<Badge label={vencido&&!emAndamento?`Venceu em ${fmt(venc)}`:`Vence em ${fmt(venc)}`} bg={C.white} color={cor}/>}
+        </div>
+        <div style={{fontSize:26,fontWeight:800,color:cor,marginTop:6}}>{quitado?fmtR(c.valorFinal):fmtR(c.pendente)}</div>
+        <div style={{fontSize:12,color:C.textMid,marginTop:2}}>
+          {quitado?"Total do mês, já pago.":emAndamento?"A pagar (mês em andamento, pode mudar até o fechamento).":"Você deve este valor."}
+          {c.faixaAtingida&&<> Inclui {c.descontoVolumePct}% de desconto por volume.</>}
+          {c.totalMul>0&&<> Inclui multas de {fmtR(c.totalMul)}.</>}
+        </div>
+      </div>
+    );
+  };
+
+  return(
+    <div>
+      <h2 style={{margin:"0 0 4px",color:C.text,fontSize:22,fontWeight:800}}>Olá, {primeiroNome(userProfile.nome||userProfile.email||"")}!</h2>
+      <div style={{fontSize:13,color:C.muted,marginBottom:16}}>Resumo das suas reservas e pagamentos.</div>
+
+      {antigos.length>0&&(
+        <div style={{background:C.dangerLight,border:`1px solid ${C.danger}44`,borderRadius:12,padding:"12px 16px",marginBottom:12}}>
+          <div style={{fontWeight:700,color:C.danger,fontSize:13,marginBottom:4}}>⚠️ Meses anteriores em aberto</div>
+          {antigos.map(x=>(<div key={x.m} style={{fontSize:13,color:C.textMid}}>{nomeMesAno(x.m)}: <strong style={{color:C.danger}}>{fmtR(x.c.pendente)}</strong> pendente</div>))}
+        </div>
+      )}
+
+      {cartaoMes(mesPrev,prev,`Fechamento de ${nomeMesAno(mesPrev)}`,false)}
+      {cartaoMes(mesAtual,atual,`${nomeMesAno(mesAtual)} · em andamento`,true)}
+
+      {/* Pix */}
+      {chave&&(
+        <Card style={{marginBottom:12,padding:16}}>
+          <div style={{fontSize:13,fontWeight:700,color:C.text,marginBottom:8}}>💳 Pagamento por Pix</div>
+          <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap"}}>
+            <div style={{flex:1,minWidth:180,background:C.surfaceAlt,borderRadius:8,padding:"10px 12px",fontSize:14,fontWeight:700,color:C.text,wordBreak:"break-all"}}>{chave}</div>
+            <Btn onClick={copiar}>{copiado?"✓ Copiado!":"Copiar Pix"}</Btn>
+          </div>
+          {titular&&<div style={{fontSize:12,color:C.textMid,marginTop:8}}>Antes de confirmar, confira se aparece o nome <strong>{titular}</strong>.</div>}
+        </Card>
+      )}
+
+      {/* Próximos 7 dias */}
+      <Card style={{padding:16}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,marginBottom:10,flexWrap:"wrap"}}>
+          <div style={{fontSize:13,fontWeight:700,color:C.text}}>📅 Suas reservas nos próximos 7 dias</div>
+          <Btn small variant="secondary" onClick={irParaAgenda}>+ Reservar</Btn>
+        </div>
+        {proximas.length===0
+          ?<div style={{fontSize:13,color:C.muted}}>Nenhuma reserva nos próximos 7 dias.</div>
+          :<div>
+            <div style={{display:"grid",gridTemplateColumns:"1.1fr 1fr 1fr",gap:8,fontSize:11,fontWeight:700,color:C.muted,textTransform:"uppercase",letterSpacing:"0.05em",paddingBottom:6,borderBottom:`1px solid ${C.border}`}}>
+              <div>Dia</div><div>Horário</div><div>Sala</div>
+            </div>
+            {proximas.map(r=>{
+              const d=new Date(r.date+"T12:00:00");
+              const sala=salas.find(x=>x.id===r.sala);
+              return(
+                <div key={r.id} style={{display:"grid",gridTemplateColumns:"1.1fr 1fr 1fr",gap:8,alignItems:"center",padding:"9px 0",borderBottom:`1px solid ${C.border}`,fontSize:13,color:C.text}}>
+                  <div style={{fontWeight:700}}>{diasSem[d.getDay()]} {String(d.getDate()).padStart(2,"0")}/{String(d.getMonth()+1).padStart(2,"0")}{r.date===hoje&&<span style={{color:C.accent,fontSize:11,marginLeft:6}}>hoje</span>}</div>
+                  <div>{r.horaInicio}–{r.horaFim}</div>
+                  <div><SalaTag salaId={r.sala} salas={salas}/>{!sala&&r.sala}</div>
+                </div>
+              );
+            })}
+          </div>}
+      </Card>
+
+      <div style={{textAlign:"center",marginTop:14}}>
+        <button onClick={irParaPendencias} style={{background:"none",border:"none",color:C.accent,fontSize:13,fontWeight:600,cursor:"pointer",fontFamily:"inherit",textDecoration:"underline"}}>Ver detalhes de cada mês em Pendências</button>
+      </div>
+    </div>
+  );
+}
+
+
 function DashboardView({reservas,lancamentos,users,config}){
   const salas=config.salas||[];
   const hojeStr=today();
@@ -1761,7 +1918,7 @@ function DashboardView({reservas,lancamentos,users,config}){
 }
 
 
-function CobrancasView({reservas,setReservas,lancamentos,setLancamentos,users,config,carregarIntervalo}){
+function CobrancasView({reservas,setReservas,lancamentos,setLancamentos,users,setUsers,config,carregarIntervalo}){
   const salas=config.salas||[];
   const[mes,setMes]=useState(new Date().getMonth());
   const[ano,setAno]=useState(new Date().getFullYear());
@@ -1815,23 +1972,54 @@ function CobrancasView({reservas,setReservas,lancamentos,setLancamentos,users,co
 
   const porUser=Object.entries(todosIds)
     .filter(([userId])=>!filtroPro||userId===filtroPro)
-    .map(([userId,name])=>{
-      const rs=lista.filter(r=>r.userId===userId);
-      const ms=multasMes.filter(l=>l.userId===userId);
-      const totalRes=rs.reduce((s,r)=>s+Number(r.valor||0),0);
-      const totalMul=ms.reduce((s,l)=>s+Number(l.valor||0),0);
-      const pagoRes=rs.filter(r=>r.pago).reduce((s,r)=>s+Number(r.valor||0),0);
-      const pagoMul=ms.filter(l=>l.pago||l.valor===0).reduce((s,l)=>s+Number(l.valor||0),0);
-      // Horas totais de reservas no mês
-      const horasTotais=rs.reduce((s,r)=>{
-        if(r.horaInicio&&r.horaFim)return s+calcHoras(r.horaInicio,r.horaFim);
-        return s;
-      },0);
-      const faixaAtingida=calcDescontoVolume(horasTotais);
-      const descontoVolumePct=faixaAtingida?faixaAtingida.pct:0;
-      const totalResComDesconto=faixaAtingida?+(totalRes*(1-descontoVolumePct/100)).toFixed(2):totalRes;
-      return{userId,name,reservas:rs,multas:ms,totalRes,totalMul,total:totalRes+totalMul,pago:pagoRes+pagoMul,horasTotais,faixaAtingida,descontoVolumePct,totalResComDesconto};
-    }).filter(p=>p.reservas.length>0||p.multas.length>0).sort((a,b)=>a.name.localeCompare(b.name,"pt-BR"));
+    .map(([userId,name])=>({userId,name,...calcCobrancaUsuario(userId,mesStr,reservas,lancamentos,config)}))
+    .filter(p=>p.reservas.length>0||p.multas.length>0).sort((a,b)=>a.name.localeCompare(b.name,"pt-BR"));
+
+  // ---------- Cobrança por WhatsApp ----------
+  const[aba,setAba]=useState("detalhes");
+  const[pedindoTel,setPedindoTel]=useState(null); // {userId,valor,erro}
+  const usuarioDe=(userId)=>users.find(x=>(x.uid||x.id)===userId);
+  const salvarNoUsuario=async(userId,campos)=>{
+    const u=usuarioDe(userId);const docId=u?(u.uid||u.id):userId;
+    await comTimeout(setDoc(doc(db,"users",docId),campos,{merge:true}));
+    setUsers(prev=>prev.map(x=>(x.uid||x.id)===docId?{...x,...campos,cobrancaEnviada:campos.cobrancaEnviada?{...(x.cobrancaEnviada||{}),...campos.cobrancaEnviada}:x.cobrancaEnviada}:x));
+  };
+  const marcarEnviada=async(userId,marcar)=>{
+    try{await salvarNoUsuario(userId,{cobrancaEnviada:{[mesStr]:marcar?new Date().toISOString():null}});}
+    catch(e){alert("Não foi possível salvar a marcação.\n\n"+msgErro(e));}
+  };
+  const enviadaEm=(userId)=>{const v=usuarioDe(userId)?.cobrancaEnviada?.[mesStr];return v||null;};
+  const fmtQuando=(iso)=>{try{return new Date(iso).toLocaleString("pt-BR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"});}catch(e){return "";}};
+  const linkDoPro=(pro)=>{const u=usuarioDe(pro.userId);return linkWhatsApp(u?.whatsapp,msgCobranca({nome:pro.name,mesStr,valor:pro.pendente,config}));};
+  const salvarTelEAbrir=async(pro)=>{
+    const tel=pedindoTel?.valor||"";
+    if(!normalizarWhatsApp(tel)){setPedindoTel(t=>({...t,erro:"Número inválido. Use DDD + número, ex: (11) 99999-9999."}));return;}
+    // abre o WhatsApp já no clique (evita bloqueio de pop-up) e depois grava
+    window.open(linkWhatsApp(tel,msgCobranca({nome:pro.name,mesStr,valor:pro.pendente,config})),"_blank","noopener");
+    try{
+      await salvarNoUsuario(pro.userId,{whatsapp:tel.trim(),cobrancaEnviada:{[mesStr]:new Date().toISOString()}});
+      setPedindoTel(null);
+    }catch(e){setPedindoTel(t=>({...t,erro:"O WhatsApp abriu, mas não consegui salvar o número: "+msgErro(e)}));}
+  };
+  const botaoWhats=(pro,pequeno)=>{
+    if(pro.pendente<=0)return null;
+    const link=linkDoPro(pro);
+    const estilo={display:"inline-flex",alignItems:"center",gap:6,background:"#25D366",color:"#fff",border:"none",borderRadius:8,padding:pequeno?"5px 10px":"8px 14px",fontSize:pequeno?12:13,fontWeight:700,cursor:"pointer",fontFamily:"inherit",textDecoration:"none",flexShrink:0};
+    if(link)return(<a href={link} target="_blank" rel="noopener noreferrer" onClick={()=>marcarEnviada(pro.userId,true)} style={estilo}>💬 WhatsApp</a>);
+    return(<button onClick={()=>setPedindoTel({userId:pro.userId,valor:"",erro:""})} style={{...estilo,background:C.surfaceAlt,color:C.textMid,border:`1px solid ${C.border}`}}>💬 Cadastrar WhatsApp</button>);
+  };
+  const formTel=(pro)=>pedindoTel&&pedindoTel.userId===pro.userId&&(
+    <div style={{background:C.surfaceAlt,borderRadius:10,padding:12,marginTop:8,width:"100%"}}>
+      <div style={{fontSize:13,color:C.textMid,marginBottom:6}}>Este profissional ainda não tem WhatsApp cadastrado. Digite o número (com DDD):</div>
+      <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+        <input type="tel" inputMode="tel" placeholder="(11) 99999-9999" value={pedindoTel.valor} onChange={e=>setPedindoTel(t=>({...t,valor:e.target.value,erro:""}))}
+          style={{flex:1,minWidth:160,background:C.white,border:`1px solid ${C.border}`,borderRadius:8,padding:"8px 10px",fontSize:14,fontFamily:"inherit"}}/>
+        <Btn small onClick={()=>salvarTelEAbrir(pro)}>Salvar e abrir WhatsApp</Btn>
+        <Btn small variant="secondary" onClick={()=>setPedindoTel(null)}>Cancelar</Btn>
+      </div>
+      {pedindoTel.erro&&<div style={{fontSize:12,color:C.danger,marginTop:6}}>{pedindoTel.erro}</div>}
+    </div>
+  );
 
   const opcoesProf=[{value:"",label:"Todos os profissionais"},...Object.entries(todosIds).map(([id,name])=>({value:id,label:name})).sort((a,b)=>a.label.localeCompare(b.label,"pt-BR"))];
 
@@ -2033,6 +2221,13 @@ ${linhas}
         </div>
       )}
 
+      {/* Abas */}
+      <div style={{display:"flex",gap:8,marginBottom:16}}>
+        {[["detalhes","📋 Detalhes"],["whatsapp","💬 Cobrar por WhatsApp"]].map(([v,l])=>(
+          <button key={v} onClick={()=>setAba(v)} style={{flex:1,padding:"10px 8px",border:`2px solid ${aba===v?C.accent:C.border}`,borderRadius:10,background:aba===v?C.accentLight:C.white,color:aba===v?C.accent:C.textMid,fontWeight:700,fontSize:13,cursor:"pointer",fontFamily:"inherit"}}>{l}</button>
+        ))}
+      </div>
+
       {/* Filtros */}
       <div style={{display:"flex",gap:12,marginBottom:16,flexWrap:"wrap",alignItems:"flex-end"}}>
         <div style={{width:140}}><Field label="Mês" value={mes} onChange={v=>setMes(Number(v))} options={MONTH_SHORT.map((n,i)=>({value:i,label:n}))}/></div>
@@ -2045,6 +2240,42 @@ ${linhas}
         📅 Vencimento de <strong>{MONTH_FULL[mes]}/{ano}</strong>: <strong style={{color:C.danger}}>{fmt(vencimentoMes(mesStr))}</strong>
       </div>
 
+      {aba==="whatsapp"&&(()=>{
+        const pendentes=porUser.filter(p=>p.pendente>0);
+        const quitados=porUser.filter(p=>p.pendente<=0);
+        const enviadas=pendentes.filter(p=>enviadaEm(p.userId)).length;
+        return(
+          <div>
+            <div style={{fontSize:13,color:C.textMid,marginBottom:12}}>
+              Cobrança de <strong>{nomeMesAno(mesStr)}</strong> · {enviadas} de {pendentes.length} enviadas. Ao tocar em WhatsApp, a conversa abre com a mensagem pronta (você só aperta enviar) e a caixinha é marcada. Se não chegou a enviar, desmarque.
+            </div>
+            {pendentes.length===0&&<Card><p style={{color:C.muted,margin:0}}>Nenhuma cobrança pendente neste mês. 🎉</p></Card>}
+            {pendentes.map(pro=>{
+              const quando=enviadaEm(pro.userId);
+              const u=usuarioDe(pro.userId);
+              return(
+                <Card key={pro.userId} style={{marginBottom:10,padding:14}}>
+                  <div style={{display:"flex",alignItems:"center",gap:10,flexWrap:"wrap"}}>
+                    <div style={{flex:1,minWidth:170}}>
+                      <div style={{fontWeight:800,color:C.text,fontSize:15}}>{pro.name}</div>
+                      <div style={{fontSize:12,color:C.muted,marginTop:2}}>{nomeMesAno(mesStr)} · <strong style={{color:C.warning,fontSize:14}}>{fmtR(pro.pendente)}</strong>{!u?.whatsapp&&" · sem WhatsApp"}</div>
+                    </div>
+                    {botaoWhats(pro,false)}
+                  </div>
+                  <label style={{display:"flex",alignItems:"center",gap:8,marginTop:10,fontSize:13,color:quando?C.success:C.textMid,cursor:"pointer"}}>
+                    <input type="checkbox" checked={!!quando} onChange={e=>marcarEnviada(pro.userId,e.target.checked)} style={{width:18,height:18,accentColor:C.accent}}/>
+                    {quando?`Cobrança enviada · aberta em ${fmtQuando(quando)}`:"Cobrança enviada"}
+                  </label>
+                  {formTel(pro)}
+                </Card>
+              );
+            })}
+            {quitados.length>0&&<div style={{fontSize:12,color:C.muted,marginTop:8}}>✓ Quitados neste mês: {quitados.map(p=>p.name).join(", ")}</div>}
+          </div>
+        );
+      })()}
+
+      {aba==="detalhes"&&<>
       {/* Totais gerais */}
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(120px,1fr))",gap:12,marginBottom:24}}>
         <Stat label="Reservas" value={fmtR(totalReservas)} color={C.text}/>
@@ -2065,11 +2296,13 @@ ${linhas}
             <div style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap"}}>
               {pro.total-pro.pago>0
                 ?<><span style={{fontSize:13,color:C.warning,fontWeight:700}}>{fmtR(pro.total-pro.pago)} pendente</span>
+                  {botaoWhats(pro,true)}
                   <Btn variant="success" small onClick={()=>quitarTudo(pro.userId)}>Quitar tudo</Btn></>
                 :<span style={{fontSize:13,color:C.success,fontWeight:600}}>✓ Quitado</span>
               }
             </div>
           </div>
+          {formTel(pro)}
           {/* Resumo de horas e desconto por volume */}
           <div style={{background:C.surfaceAlt,borderRadius:8,padding:"10px 12px",display:"flex",gap:16,flexWrap:"wrap",alignItems:"center"}}>
             <div style={{fontSize:13,color:C.textMid}}>
@@ -2164,6 +2397,7 @@ ${linhas}
         </>)}
 
       </Card>))}
+      </>}
     </div>
   );
 }
@@ -2267,8 +2501,25 @@ function ProfissionaisView({users,setUsers,reservas,setReservas,carregarInterval
     setEstendendo(false);
   };
 
-  const abrirNovo=()=>{setEditando(null);setForm({nome:"",email:"",senha:"",role:"professional",color:"#4A7C4E",desconto:""});setErro("");setModal(true);};
-  const abrirEditar=(u)=>{setEditando(u);setForm({nome:u.nome||"",email:u.email||"",senha:"",role:u.role||"professional",color:u.color||"#4A7C4E",desconto:u.desconto!=null?String(u.desconto):""});setErro("");setModal(true);};
+  const listaParaExportar=()=>users.filter(u=>(u.uid||u.id)&&u.role!=="manager").map(u=>({nome:u.nome||"",email:u.email||"",whatsapp:u.whatsapp||""})).sort((a,b)=>a.nome.localeCompare(b.nome,"pt-BR"));
+  const exportarPlanilha=()=>{
+    const linhas=[["Nome completo","E-mail","WhatsApp"],...listaParaExportar().map(x=>[x.nome,x.email,x.whatsapp])];
+    const csv="\uFEFF"+linhas.map(l=>l.map(c=>`"${String(c).replace(/"/g,'""')}"`).join(";")).join("\r\n");
+    const url=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"}));
+    const a=document.createElement("a");a.href=url;a.download="profissionais-casa-aquarela.csv";document.body.appendChild(a);a.click();a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),2000);
+  };
+  const exportarPDF=()=>{
+    const lista=listaParaExportar();
+    const linhas=lista.map((x,i)=>`<tr><td>${i+1}</td><td>${escHtml(x.nome)}</td><td>${escHtml(x.email)}</td><td>${escHtml(x.whatsapp)||"—"}</td></tr>`).join("");
+    const html=`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8"><title>Profissionais cadastrados</title><style>body{font-family:Arial,sans-serif;color:#2C3E2D;padding:28px 32px;font-size:13px}h1{font-size:20px;color:#4A7C4E;margin:0 0 4px}p{color:#8A9E8B;margin:0 0 16px;font-size:12px}table{width:100%;border-collapse:collapse}th{background:#F0EBE0;text-align:left;padding:7px 8px;font-size:12px}td{padding:6px 8px;border-top:1px solid #EEE}@media print{@page{margin:1.5cm}}</style></head><body><h1>${escHtml(DEFAULT_CONFIG.nomeClinica)} · Profissionais cadastrados</h1><p>${lista.length} profissional(is) · gerado em ${new Date().toLocaleDateString("pt-BR")}</p><table><thead><tr><th>#</th><th>Nome completo</th><th>E-mail</th><th>WhatsApp</th></tr></thead><tbody>${linhas}</tbody></table></body></html>`;
+    const w=window.open("","_blank","width=900,height=700");
+    if(w){w.document.write(html);w.document.close();setTimeout(()=>w.print(),400);}
+    else alert("O navegador bloqueou a janela. Permita pop-ups ou use o botão Planilha.");
+  };
+
+  const abrirNovo=()=>{setEditando(null);setForm({nome:"",email:"",senha:"",whatsapp:"",role:"professional",color:"#4A7C4E",desconto:""});setErro("");setModal(true);};
+  const abrirEditar=(u)=>{setEditando(u);setForm({nome:u.nome||"",email:u.email||"",senha:"",whatsapp:u.whatsapp||"",role:u.role||"professional",color:u.color||"#4A7C4E",desconto:u.desconto!=null?String(u.desconto):""});setErro("");setModal(true);};
 
   // Detecta pares de duplicados (mesmo nome, UIDs diferentes) — normaliza acentos para pegar variações como Gonçalves/Goncalves
   const normNome=n=>(n||"").trim().toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,"");
@@ -2288,7 +2539,7 @@ function ProfissionaisView({users,setUsers,reservas,setReservas,carregarInterval
       if(editando){
         // Usa editando.uid como docId principal; fallback para editando.id (campo injetado pelo fetchCollection)
         const docId=editando.uid||editando.id;
-        const atualizado={...editando,nome:form.nome,role:form.role,color:form.color,desconto:form.desconto!==""?Number(form.desconto):0};
+        const atualizado={...editando,nome:form.nome,whatsapp:(form.whatsapp||"").trim(),role:form.role,color:form.color,desconto:form.desconto!==""?Number(form.desconto):0};
         // cleanObj preserva valor 0 (desconto), então não filtramos 0
         const limpo=Object.fromEntries(Object.entries(atualizado).filter(([,v])=>v!==undefined));
         await setDoc(doc(db,"users",docId),limpo);
@@ -2303,10 +2554,10 @@ function ProfissionaisView({users,setUsers,reservas,setReservas,carregarInterval
         }
       } else {
         const cred=await createUserWithEmailAndPassword(auth,form.email,form.senha);
-        const novoUser={uid:cred.user.uid,email:form.email,nome:form.nome,role:form.role,color:form.color||"#4A7C4E",desconto:form.desconto?Number(form.desconto):0,criadoEm:new Date().toISOString()};
+        const novoUser={uid:cred.user.uid,email:form.email,nome:form.nome,whatsapp:(form.whatsapp||"").trim(),role:form.role,color:form.color||"#4A7C4E",desconto:form.desconto?Number(form.desconto):0,criadoEm:new Date().toISOString()};
         await setDoc(doc(db,"users",cred.user.uid),novoUser);
         setUsers(prev=>[...prev,novoUser]);
-        setModal(false);setForm({nome:"",email:"",senha:"",role:"professional",color:"#4A7C4E"});
+        setModal(false);setForm({nome:"",email:"",senha:"",whatsapp:"",role:"professional",color:"#4A7C4E"});
       }
     }catch(e){
       if(e.code==="auth/email-already-in-use")setErro("Este e-mail já está cadastrado.");
@@ -2394,6 +2645,11 @@ function ProfissionaisView({users,setUsers,reservas,setReservas,carregarInterval
         <h2 style={{margin:0,color:C.text,fontSize:22,fontWeight:800}}>Profissionais</h2>
         <Btn onClick={abrirNovo}>+ Cadastrar</Btn>
       </div>
+      <div style={{display:"flex",gap:8,alignItems:"center",flexWrap:"wrap",marginBottom:12}}>
+        <span style={{fontSize:13,color:C.textMid,flex:1,minWidth:150}}><strong>{users.filter(u=>(u.uid||u.id)&&u.role!=="manager").length}</strong> profissionais cadastrados</span>
+        <Btn small variant="secondary" onClick={exportarPDF}>📄 Lista em PDF</Btn>
+        <Btn small variant="secondary" onClick={exportarPlanilha}>📊 Planilha</Btn>
+      </div>
 
       {/* Botão de manutenção: estender séries */}
       <Card style={{marginBottom:16,background:C.accentLight,border:`1px solid ${C.accent}44`}}>
@@ -2432,6 +2688,7 @@ function ProfissionaisView({users,setUsers,reservas,setReservas,carregarInterval
           <div style={{flex:1}}>
             <div style={{fontSize:15,fontWeight:700,color:C.text}}>{u.nome}</div>
             <div style={{fontSize:12,color:C.muted}}>{u.email}</div>
+            <div style={{fontSize:12,color:u.whatsapp?C.muted:C.warning}}>{u.whatsapp?`📱 ${u.whatsapp}`:"📱 sem WhatsApp cadastrado"}</div>
             <div style={{display:"flex",gap:6,flexWrap:"wrap",marginTop:3}}>
               <span style={{background:u.role==="manager"?C.warningLight:C.accentLight,color:u.role==="manager"?C.warning:C.accent,padding:"1px 6px",borderRadius:4,fontSize:11,fontWeight:600}}>
                 {u.role==="manager"?"Gestor":"Profissional"}
@@ -2462,6 +2719,7 @@ function ProfissionaisView({users,setUsers,reservas,setReservas,carregarInterval
           <Field label="Nome completo *" value={form.nome} onChange={v=>setForm(f=>({...f,nome:v}))} placeholder="Nome Sobrenome"/>
           {!editando&&<Field label="E-mail *" type="email" value={form.email} onChange={v=>setForm(f=>({...f,email:v}))} placeholder="nome@email.com"/>}
           {!editando&&<Field label="Senha inicial *" type="password" value={form.senha} onChange={v=>setForm(f=>({...f,senha:v}))} placeholder="Mínimo 6 caracteres" helper="O profissional usará esta senha para entrar"/>}
+          <Field label="WhatsApp (com DDD)" type="tel" value={form.whatsapp||""} onChange={v=>setForm(f=>({...f,whatsapp:v}))} placeholder="(11) 99999-9999" helper="Usado no botão de cobrança por WhatsApp"/>
           <Field label="Tipo de acesso" value={form.role} onChange={v=>setForm(f=>({...f,role:v}))} options={[{value:"professional",label:"Profissional"},{value:"manager",label:"Gestor"}]}/>
           <Field label="Desconto padrão (%)" type="number" value={form.desconto||""} onChange={v=>setForm(f=>({...f,desconto:v}))} placeholder="Ex: 100 para isenção total" helper="Aplicado automaticamente ao criar reservas. Use 100 para isenção total."/>
           <div style={{marginBottom:14}}>
@@ -2537,7 +2795,7 @@ function ConfigView({config,setConfig}){
   const[novasSalas,setNovasSalas]=useState(form.salas||[]);
   const[faixas,setFaixas]=useState(form.faixasDescontoVolume||DEFAULT_CONFIG.faixasDescontoVolume);
   const salvar=async()=>{
-    const novo={...form,salas:novasSalas,faixasDescontoVolume:faixas};
+    const novo={...form,salas:novasSalas,faixasDescontoVolume:faixas,pixChave:String(form.pixChave??DEFAULT_CONFIG.pixChave).trim(),pixTitular:String(form.pixTitular??DEFAULT_CONFIG.pixTitular).trim()};
     await setDoc(doc(db,"config","main"),novo);
     setConfig(novo);setSalvo(true);setTimeout(()=>setSalvo(false),2000);
   };
@@ -2558,6 +2816,14 @@ function ConfigView({config,setConfig}){
           <Field label="Nome da clínica" value={form.nomeClinica} onChange={v=>setForm(f=>({...f,nomeClinica:v}))}/>
           <Field label="Abertura" type="time" value={form.horaInicio} onChange={v=>setForm(f=>({...f,horaInicio:v}))}/>
           <Field label="Fechamento" type="time" value={form.horaFim} onChange={v=>setForm(f=>({...f,horaFim:v}))}/>
+        </div>
+      </Card>
+      <Card style={{marginBottom:20}}>
+        <h3 style={{margin:"0 0 4px",color:C.text,fontSize:16,fontWeight:700}}>Pagamento (Pix)</h3>
+        <p style={{margin:"0 0 12px",fontSize:13,color:C.muted}}>Aparece para os profissionais na tela inicial e na mensagem de cobrança por WhatsApp.</p>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12}}>
+          <Field label="Chave Pix" value={form.pixChave??DEFAULT_CONFIG.pixChave} onChange={v=>setForm(f=>({...f,pixChave:v}))} helper="Ex: e-mail, CPF/CNPJ ou telefone"/>
+          <Field label="Nome do titular (como aparece no banco)" value={form.pixTitular??DEFAULT_CONFIG.pixTitular} onChange={v=>setForm(f=>({...f,pixTitular:v}))} helper="Os profissionais conferem este nome antes de pagar"/>
         </div>
       </Card>
       <Card style={{marginBottom:20}}>
@@ -3115,7 +3381,7 @@ export default function App(){
         const col=collection(db,"reservas");
         const[resJanela,usrs,lanc,cfgSnap,extras]=await Promise.all([
           buscarReservas(query(col,where("date",">=",ini),where("date","<=",fim))),
-          fetchCollection("users"),
+          gestor?fetchCollection("users"):Promise.resolve([{...userProfile,id:userProfile.uid}]),
           // gestor vê tudo; profissional só os próprios lançamentos
           gestor?fetchCollection("lancamentos"):comTimeout(getDocs(query(collection(db,"lancamentos"),where("userId","==",userProfile.uid)))).then(s=>s.docs.map(d=>({id:d.id,...d.data()}))),
           getDoc(doc(db,"config","main")),
@@ -3151,7 +3417,7 @@ export default function App(){
   },[view,userProfile,histOk,despOk]);
 
   useEffect(()=>{
-    if(userProfile)setView(userProfile.role==="manager"?"dashboard":"agenda");
+    if(userProfile)setView(userProfile.role==="manager"?"dashboard":"inicio");
   },[userProfile]);
 
   const isManager=userProfile?.role==="manager";
@@ -3171,7 +3437,7 @@ export default function App(){
   const telaCarregando=<div style={{padding:40,textAlign:"center",color:C.muted,fontSize:14}}>Carregando...</div>;
 
   const navManager=[{id:"dashboard",icon:"📊",label:"Dashboard"},{id:"agenda",icon:"📅",label:"Agenda"},{id:"cobrancas",icon:"💰",label:"Cobranças"},{id:"financeiro",icon:"💵",label:"Financeiro"},{id:"historico",icon:"📋",label:"Histórico"},{id:"profissionais",icon:"👥",label:"Profissionais"},{id:"configuracoes",icon:"⚙️",label:"Config"}];
-  const navPro=[{id:"agenda",icon:"📅",label:"Reservar"},{id:"pendencias",icon:"💰",label:"Pendências"}];
+  const navPro=[{id:"inicio",icon:"🏠",label:"Início"},{id:"agenda",icon:"📅",label:"Reservar"},{id:"pendencias",icon:"💰",label:"Pendências"}];
   const navItems=isManager?navManager:navPro;
   const isMobile=window.innerWidth<768;
 
@@ -3204,8 +3470,9 @@ export default function App(){
       <div style={{padding:"12px 12px",maxWidth:900,margin:"0 auto"}}>
         {view==="dashboard"&&isManager&&<DashboardView reservas={reservas} lancamentos={lancamentos} users={users} config={config}/>}
         {erroGeral&&<div style={{background:C.dangerLight,color:C.danger,border:`1px solid ${C.danger}33`,borderRadius:8,padding:"8px 12px",fontSize:13,marginBottom:12}}>{erroGeral}</div>}
+        {view==="inicio"&&!isManager&&<InicioProView userProfile={userProfile} reservas={reservas} lancamentos={lancamentos} config={config} irParaAgenda={()=>setView("agenda")} irParaPendencias={()=>setView("pendencias")}/>}
         {view==="agenda"&&<AgendaView reservas={reservas} setReservas={setReservas} users={users} userProfile={userProfile} config={config} isManager={isManager} carregarIntervalo={carregarIntervalo} carregarReservasDoUsuario={carregarReservasDoUsuario}/>}
-        {view==="cobrancas"&&isManager&&<CobrancasView reservas={reservas} setReservas={setReservas} lancamentos={lancamentos} setLancamentos={setLancamentos} users={users} config={config} carregarIntervalo={carregarIntervalo}/>}
+        {view==="cobrancas"&&isManager&&<CobrancasView reservas={reservas} setReservas={setReservas} lancamentos={lancamentos} setLancamentos={setLancamentos} users={users} setUsers={setUsers} config={config} carregarIntervalo={carregarIntervalo}/>}
         {view==="pendencias"&&!isManager&&<PendenciasView userProfile={userProfile} reservas={reservas} lancamentos={lancamentos} config={config}/>}
         {view==="financeiro"&&isManager&&(despOk?<FinanceiroView reservas={reservas} lancamentos={lancamentos} despesas={despesas} setDespesas={setDespesas} lancamentosAll={lancamentos} setLancamentos={setLancamentos} config={config} carregarIntervalo={carregarIntervalo}/>:telaCarregando)}
         {view==="historico"&&isManager&&(histOk?<HistoricoView historico={historico} users={users} reservas={reservas}/>:telaCarregando)}
