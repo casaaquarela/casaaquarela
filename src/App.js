@@ -142,10 +142,14 @@ const calcCobrancaUsuario=(userId,mesStr,reservas,lancamentos,config)=>{
   const descontoVolumePct=faixaAtingida?faixaAtingida.pct:0;
   const totalResComDesconto=faixaAtingida?+(totalRes*(1-descontoVolumePct/100)).toFixed(2):totalRes;
   const total=totalRes+totalMul;
-  const pago=pagoRes+pagoMul;
   const valorFinal=faixaAtingida?totalResComDesconto+totalMul:total;
-  const pendente=Math.max(0,+(valorFinal-pago).toFixed(2));
-  return{reservas:rs,multas:ms,totalRes,totalMul,total,pago,horasTotais,faixaAtingida,descontoVolumePct,totalResComDesconto,valorFinal,pendente};
+  // O que falta pagar já vem com o desconto por volume aplicado (reserva não paga x (1 - desconto) + multas não pagas)
+  const fator=faixaAtingida?(1-descontoVolumePct/100):1;
+  const pendenteReservas=+((totalRes-pagoRes)*fator).toFixed(2);
+  const pendenteMultas=+(totalMul-pagoMul).toFixed(2);
+  const pendente=Math.max(0,+(pendenteReservas+pendenteMultas).toFixed(2));
+  const pago=Math.max(0,+(valorFinal-pendente).toFixed(2));
+  return{reservas:rs,multas:ms,totalRes,totalMul,total,pago,horasTotais,faixaAtingida,descontoVolumePct,totalResComDesconto,valorFinal,pendente,pendenteReservas,pendenteMultas};
 };
 const msgCobranca=({nome,mesStr,valor,config})=>{
   const venc=vencimentoMes(mesStr);
@@ -163,6 +167,109 @@ const fetchCollection=async(col)=>{
 };
 
 const cleanObj=(obj)=>Object.fromEntries(Object.entries(obj).filter(([,v])=>v!==undefined));
+
+// ---------- Renovação de horários fixos (semanal, quinzenal, parceria) ----------
+// Mesma regra nos três níveis (uma reserva, um profissional, todos): a série vai até 6 meses a partir de hoje,
+// pulando datas que conflitem com outras reservas ou caiam em dia sem atendimento.
+const DIAS_SEMANA_FALADO=["domingo","segunda-feira","terça-feira","quarta-feira","quinta-feira","sexta-feira","sábado"];
+const horaFalada=(h="")=>{const[hh,mm]=String(h).split(":");return mm&&mm!=="00"?`${Number(hh)}h${mm}`:`${Number(hh)}h`;};
+const ehFixa=(r)=>!!(r&&r.date&&(r.recorrencia==="semanal"||r.recorrencia==="quinzenal"||r.recorrencia==="parceria"));
+const chaveSerie=(r)=>`${r.userId||r.userName||"?"}|${r.sala}|${r.horaInicio}|${r.horaFim}|${new Date(r.date+"T12:00:00").getDay()}|${r.recorrencia}`;
+const planejarRenovacao=(todas,hoje,filtro,incluirFixas)=>{
+  const dataLimite=addMonths(hoje,6);
+  const grupos={};
+  todas.filter(ehFixa).forEach(r=>{const k=chaveSerie(r);(grupos[k]||(grupos[k]=[])).push(r);});
+  const novas=[],conflitos=[],fixas=[],paraAtualizar=[],resumo=[];
+  let series=0;
+  for(const [k,lista] of Object.entries(grupos)){
+    if(filtro&&!filtro(k,lista[0]))continue;
+    const sorted=lista.slice().sort((a,b)=>a.date.localeCompare(b.date));
+    if(!sorted.some(r=>r.date>=hoje))continue; // série já encerrada
+    const temFim=sorted.some(r=>r.semFim===false);
+    if(temFim&&!incluirFixas){fixas.push(sorted[sorted.length-1]);continue;}
+    const ultima=sorted[sorted.length-1];
+    const modelo=[...sorted].reverse().find(r=>!r.excecao)||ultima;
+    const intervalo=modelo.recorrencia==="quinzenal"?14:7;
+    const existentes=new Set(sorted.map(r=>r.date));
+    const serieId=modelo.serieId||uid();
+    const serieInicio=modelo.serieInicio||sorted[0].date;
+    const daSerie=[];
+    let d=addDays(ultima.date,intervalo);
+    while(d<=dataLimite){
+      if(!existentes.has(d)){
+        const nova={...modelo,date:d,serieId,serieInicio,serieFim:dataLimite,semFim:true};
+        delete nova.id;delete nova.pago;delete nova.excecao;
+        const dia=diaPermitido(d,modelo.horaInicio);
+        const ocupante=dia.ok?(conflitoDetalhe(todas,nova,[])||conflitoDetalhe(novas,nova,[])):null;
+        if(!dia.ok)conflitos.push({date:d,r:modelo,motivo:"dia sem atendimento"});
+        else if(ocupante)conflitos.push({date:d,r:modelo,motivo:`ocupado por ${ocupante.userName||"outro profissional"}`});
+        else daSerie.push(nova);
+      }
+      d=addDays(d,intervalo);
+    }
+    if(daSerie.length){
+      series++;novas.push(...daSerie);
+      if(temFim)sorted.filter(r=>r.semFim===false&&r.id).forEach(r=>paraAtualizar.push(r.id));
+      resumo.push({r:modelo,de:ultima.date,ate:daSerie[daSerie.length-1].date});
+    }
+  }
+  return{novas,conflitos,fixas,paraAtualizar,resumo,series,dataLimite};
+};
+// Carrega o período, mostra o que vai ser criado, pede confirmação e grava. Retorna null se cancelado.
+const executarRenovacao=async({carregarIntervalo,setReservas,filtro,incluirFixas,titulo,salas,listarFaltando})=>{
+  const hoje=hojeLocal();
+  const todas=await carregarIntervalo(hoje,addMonths(hoje,7));
+  const plano=planejarRenovacao(todas,hoje,filtro,incluirFixas);
+  const salaLabel=(id)=>(salas||[]).find(x=>x.id===id)?.label||id;
+  const nomeSerie=(r)=>`${r.userName||"?"} · ${DIAS_SEMANA_FALADO[new Date(r.date+"T12:00:00").getDay()]} ${r.horaInicio}–${r.horaFim} · ${salaLabel(r.sala)}`;
+  const linhasResumo=plano.resumo.slice(0,12).map(x=>`• ${nomeSerie({...x.r,date:x.de})}: de ${fmt(x.de)} até ${fmt(x.ate)}`).join("\n")+(plano.resumo.length>12?`\n... e mais ${plano.resumo.length-12}`:"");
+  const textoConf=plano.conflitos.length?`\n\nDATAS PULADAS (${plano.conflitos.length}), para você resolver caso a caso:\n${plano.conflitos.slice(0,15).map(c=>`• ${c.r.userName||"?"} · ${fmt(c.date)} ${c.r.horaInicio} (${c.motivo})`).join("\n")}${plano.conflitos.length>15?`\n... e mais ${plano.conflitos.length-15}`:""}`:"";
+  const textoFixas=plano.fixas.length?`\n\nNÃO renovados (têm data final definida): ${[...new Set(plano.fixas.map(nomeSerie))].slice(0,10).join("; ")}. Para renovar um deles, abra a reserva e use "Renovar este horário".`:"";
+  let textoFalta="";
+  if(listarFaltando){
+    const chave=r=>`${r.userId||r.userName||"?"}|${r.sala}|${r.horaInicio}|${new Date(r.date+"T12:00:00").getDay()}`;
+    const longe=addDays(hoje,60);
+    const comContinuacao=new Set([...todas,...plano.novas].filter(r=>r.date>=longe).map(chave));
+    const fixasSet=new Set(plano.fixas.map(chave));
+    const faltando={};
+    for(const r of todas){
+      if(!r.date||r.date<hoje||r.date>addDays(hoje,28))continue;
+      const k=chave(r);
+      if(comContinuacao.has(k)||faltando[k])continue;
+      const ult=todas.filter(x=>x.date&&chave(x)===k).map(x=>x.date).sort().pop();
+      const motivo=(r.semFim===false||fixasSet.has(k))?"série com data final definida"
+        :ehFixa(r)?`não consegui estender (me avise), última data nesse horário: ${fmt(ult)}`
+        :"reserva avulsa, não marcada como fixa";
+      faltando[k]=`• ${nomeSerie(r)} (${motivo})`;
+    }
+    const lista=Object.values(faltando);
+    if(lista.length)textoFalta=`\n\nNÃO serão repetidos em ${plano.dataLimite.slice(0,7)}:\n${lista.slice(0,40).join("\n")}${lista.length>40?`\n... e mais ${lista.length-40}`:""}`;
+  }
+  if(plano.novas.length===0){
+    alert("Nada novo para criar."+textoConf+textoFixas+textoFalta);
+    return{criadas:0,series:0,conflitos:plano.conflitos.length};
+  }
+  if(!window.confirm(`${titulo}\n\nVai criar ${plano.novas.length} reserva(s) em ${plano.series} horário(s), até ${fmt(plano.dataLimite)}.\n\n${linhasResumo}${textoConf}${textoFixas}${textoFalta}\n\nContinuar?`))return null;
+  const comIds=[];
+  for(let i=0;i<plano.novas.length;i+=400){
+    const batch=writeBatch(db);
+    plano.novas.slice(i,i+400).forEach(r=>{
+      const ref=doc(collection(db,"reservas"));
+      batch.set(ref,cleanObj(r));
+      comIds.push({...r,id:ref.id});
+    });
+    await comTimeout(batch.commit());
+  }
+  // Séries que tinham data final definida passam a seguir a nova data, para o botão global não pulá-las depois
+  for(let i=0;i<plano.paraAtualizar.length;i+=400){
+    const batch=writeBatch(db);
+    plano.paraAtualizar.slice(i,i+400).forEach(id=>batch.update(doc(db,"reservas",id),{semFim:true,serieFim:plano.dataLimite}));
+    await comTimeout(batch.commit());
+  }
+  const atualizar=new Set(plano.paraAtualizar);
+  setReservas(prev=>[...prev.map(x=>atualizar.has(x.id)?{...x,semFim:true,serieFim:plano.dataLimite}:x),...comIds]);
+  return{criadas:comIds.length,series:plano.series,conflitos:plano.conflitos.length,dataLimite:plano.dataLimite};
+};
 
 // ── Gravação confiável ─────────────────────────────────────────────
 // Erro de regra de negócio (mensagem já pronta para mostrar ao usuário)
@@ -828,9 +935,10 @@ function GradeSemanal({reservas,users,semanaBase,onSlotClick,onBlockClick,config
   );
 }
 
-function SeriesAcabando({reservas,users,setUsers,config}){
-  const hoje=hojeLocal();const em30=addDays(hoje,30);
+function SeriesAcabando({reservas,setReservas,users,setUsers,config,carregarIntervalo}){
+  const hoje=hojeLocal();const emBreve=addDays(hoje,7);
   const[pedindoTel,setPedindoTel]=useState(null);
+  const[renovando,setRenovando]=useState(null);
   const plural=["Domingos","Segundas","Terças","Quartas","Quintas","Sextas","Sábados"];
   // Cada horário fixo (profissional + sala + hora + dia da semana + tipo) é uma série
   const grupos={};
@@ -838,12 +946,12 @@ function SeriesAcabando({reservas,users,setUsers,config}){
     if(!r.date||!r.userId)return;
     if(!(r.recorrencia==="semanal"||r.recorrencia==="quinzenal"||r.recorrencia==="parceria"))return;
     const dow=new Date(r.date+"T12:00:00").getDay();
-    const k=`${r.userId}|${r.sala}|${r.horaInicio}|${r.horaFim}|${dow}|${r.recorrencia}`;
+    const k=chaveSerie(r);
     const g=grupos[k]||(grupos[k]={userId:r.userId,nome:r.userName,sala:r.sala,horaInicio:r.horaInicio,horaFim:r.horaFim,dow,recorrencia:r.recorrencia,ultima:r.date});
     if(r.date>g.ultima)g.ultima=r.date;
     if(r.userName)g.nome=r.userName;
   });
-  const acabando=Object.values(grupos).filter(g=>g.ultima>=hoje&&g.ultima<=em30);
+  const acabando=Object.values(grupos).filter(g=>g.ultima>=hoje&&g.ultima<=emBreve).map(g=>({...g,chave:chaveSerie({userId:g.userId,sala:g.sala,horaInicio:g.horaInicio,horaFim:g.horaFim,recorrencia:g.recorrencia,date:g.ultima})}));
   if(!acabando.length)return null;
   const porPro={};
   acabando.forEach(g=>{(porPro[g.userId]||(porPro[g.userId]={userId:g.userId,nome:g.nome,itens:[]})).itens.push(g);});
@@ -851,8 +959,22 @@ function SeriesAcabando({reservas,users,setUsers,config}){
   const salaLabel=(id)=>(config.salas||[]).find(x=>x.id===id)?.label||id;
   const usuarioDe=(id)=>users.find(x=>(x.uid||x.id)===id);
   const chaveCiclo=(p)=>p.itens[0].ultima;
-  const textoItem=(g)=>`• ${plural[g.dow]}${g.recorrencia==="quinzenal"?" (quinzenal)":g.recorrencia==="parceria"?" (parceria)":""}, ${g.horaInicio} às ${g.horaFim} (${salaLabel(g.sala)}): até ${fmt(g.ultima)}`;
-  const mensagem=(p)=>`Olá, ${primeiroNome(p.nome||"")}! Tudo bem?\n\nSeus horários fixos na ${config?.nomeClinica||"Casa Aquarela"} estão chegando ao fim:\n${p.itens.map(textoItem).join("\n")}\n\nVocê quer renovar por mais 6 meses? Se sim, é só me responder aqui que eu renovo para você. Se quiser mudar ou encerrar algum horário, me avise também.\n\nObrigado!`;
+  const textoItem=(g)=>`• ${DIAS_SEMANA_FALADO[g.dow]} às ${horaFalada(g.horaInicio)}${g.recorrencia==="quinzenal"?" (quinzenal)":g.recorrencia==="parceria"?" (parceria)":""}, ${salaLabel(g.sala)}: vence em ${fmt(g.ultima)}`;
+  const mensagem=(p)=>{
+    const nome=primeiroNome(p.nome||"");
+    const clin=config?.nomeClinica||"Casa Aquarela";
+    if(p.itens.length===1){const g=p.itens[0];return `Olá, ${nome}! Tudo bem?\n\nA sua reserva fixa de ${DIAS_SEMANA_FALADO[g.dow]} às ${horaFalada(g.horaInicio)} (${salaLabel(g.sala)}) na ${clin} vai vencer no dia ${fmt(g.ultima)}.\n\nVocê quer renovar essa reserva por mais 6 meses?`;}
+    return `Olá, ${nome}! Tudo bem?\n\nAs suas reservas fixas na ${clin} vão vencer em breve:\n${p.itens.map(textoItem).join("\n")}\n\nVocê quer renovar essas reservas por mais 6 meses? Se quiser mudar ou encerrar alguma, é só me avisar.`;
+  };
+  const renovar=async(p)=>{
+    setRenovando(p.userId);
+    try{
+      const chaves=new Set(p.itens.map(g=>g.chave));
+      const res=await executarRenovacao({carregarIntervalo,setReservas,incluirFixas:true,salas:config?.salas,filtro:(k)=>chaves.has(k),titulo:`Renovar os horários que vencem de ${p.nome||"este profissional"}`});
+      if(res&&res.criadas>0)alert(`✅ ${res.criadas} reserva(s) criada(s), até ${fmt(res.dataLimite)}.${res.conflitos?`\n${res.conflitos} data(s) foram puladas por conflito.`:""}`);
+    }catch(e){alert("Não foi possível renovar.\n\n"+msgErro(e));}
+    setRenovando(null);
+  };
   const salvar=async(userId,campos)=>{
     const u=usuarioDe(userId);const docId=u?(u.uid||u.id):userId;
     await comTimeout(setDoc(doc(db,"users",docId),campos,{merge:true}));
@@ -874,8 +996,8 @@ function SeriesAcabando({reservas,users,setUsers,config}){
   const estilo={display:"inline-flex",alignItems:"center",gap:6,background:"#25D366",color:"#fff",border:"none",borderRadius:8,padding:"6px 12px",fontSize:12,fontWeight:700,cursor:"pointer",fontFamily:"inherit",textDecoration:"none",flexShrink:0};
   return(
     <div style={{background:C.warningLight,border:`1px solid ${C.warning}55`,borderRadius:12,padding:"14px 16px",marginBottom:16}}>
-      <div style={{fontWeight:800,color:C.warning,fontSize:14}}>⏳ Horários fixos terminando nos próximos 30 dias</div>
-      <div style={{fontSize:12,color:C.textMid,margin:"2px 0 10px"}}>Avise o profissional pelo WhatsApp. Quando ele confirmar, use "Estender agora" em Profissionais para renovar por mais 6 meses.</div>
+      <div style={{fontWeight:800,color:C.warning,fontSize:14}}>⏳ Horários fixos que vencem nos próximos 7 dias</div>
+      <div style={{fontSize:12,color:C.textMid,margin:"2px 0 10px"}}>Avise pelo WhatsApp. Quando o profissional confirmar, toque em Renovar para estender por mais 6 meses (datas ocupadas por outros são puladas).</div>
       {lista.map(p=>{
         const u=usuarioDe(p.userId);const q=quando(p);
         const link=linkWhatsApp(u?.whatsapp,mensagem(p));
@@ -886,9 +1008,12 @@ function SeriesAcabando({reservas,users,setUsers,config}){
                 <div style={{fontWeight:800,color:C.text,fontSize:14}}>{p.nome||"Profissional"}</div>
                 {p.itens.map((g,i)=>(<div key={i} style={{fontSize:12,color:C.textMid,marginTop:2}}>{plural[g.dow]}{g.recorrencia==="quinzenal"?" (quinzenal)":g.recorrencia==="parceria"?" (parceria)":""} · {g.horaInicio}–{g.horaFim} · {salaLabel(g.sala)} · termina em <strong>{fmt(g.ultima)}</strong></div>))}
               </div>
-              {link
-                ?<a href={link} target="_blank" rel="noopener noreferrer" onClick={()=>marcar(p,true)} style={estilo}>💬 Avisar</a>
-                :<button onClick={()=>setPedindoTel({userId:p.userId,valor:"",erro:""})} style={{...estilo,background:C.surfaceAlt,color:C.textMid,border:`1px solid ${C.border}`}}>💬 Cadastrar WhatsApp</button>}
+              <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+                {link
+                  ?<a href={link} target="_blank" rel="noopener noreferrer" onClick={()=>marcar(p,true)} style={estilo}>💬 Avisar</a>
+                  :<button onClick={()=>setPedindoTel({userId:p.userId,valor:"",erro:""})} style={{...estilo,background:C.surfaceAlt,color:C.textMid,border:`1px solid ${C.border}`}}>💬 Cadastrar WhatsApp</button>}
+                <button disabled={renovando===p.userId} onClick={()=>renovar(p)} style={{...estilo,background:C.accent}}>{renovando===p.userId?"Renovando...":"🔄 Renovar"}</button>
+              </div>
             </div>
             <label style={{display:"flex",alignItems:"center",gap:8,marginTop:8,fontSize:12,color:q?C.success:C.textMid,cursor:"pointer"}}>
               <input type="checkbox" checked={!!q} onChange={e=>marcar(p,e.target.checked)} style={{width:17,height:17,accentColor:C.accent}}/>
@@ -997,7 +1122,7 @@ function ModalDesconto({reserva,reservas,onClose,onConfirm,isManager}){
   );
 }
 
-function ModalAcoes({reserva,onClose,onEditar,onCancelar,onExcluir,onDesconto,isManager,salas}){
+function ModalAcoes({reserva,onClose,onEditar,onCancelar,onExcluir,onDesconto,onRenovar,isManager,salas}){
   const valor=Number(reserva.valor||0);
   const{pct,msg}=calcMulta(reserva);
   const cancelado=reserva.status==="cancelado";
@@ -1096,6 +1221,15 @@ function ModalAcoes({reserva,onClose,onEditar,onCancelar,onExcluir,onDesconto,is
                 </div>
               )}
 
+              {/* Renovar este horário - só gestor, só reservas fixas */}
+              {isManager&&onRenovar&&ehFixa(reserva)&&(
+                <div>
+                  <Btn variant="secondary" full onClick={onRenovar} style={{background:C.accentLight,color:C.accent,border:`1px solid ${C.accent}44`}}>
+                    🔄 Renovar este horário
+                  </Btn>
+                  <div style={{fontSize:11,color:C.muted,textAlign:"center",marginTop:4}}>Estende só este horário deste profissional por mais 6 meses, a partir de hoje.</div>
+                </div>
+              )}
               {/* Desconto - só gestor */}
               {isManager&&(
                 <Btn variant="secondary" full onClick={onDesconto} style={{background:C.mostardaLight,color:C.mostarda,border:`1px solid ${C.mostarda}44`}}>
@@ -1238,6 +1372,12 @@ function AgendaView({reservas,setReservas,users,userProfile,config,isManager,car
     setEditando(null);setModalAberto(true);
   };
 
+  const renovarEste=async(r)=>{
+    try{
+      const res=await executarRenovacao({carregarIntervalo,setReservas,incluirFixas:true,salas:config?.salas,filtro:(k)=>k===chaveSerie(r),titulo:`Renovar o horário de ${r.userName||"este profissional"}`});
+      if(res&&res.criadas>0)alert(`✅ ${res.criadas} reserva(s) criada(s), até ${fmt(res.dataLimite)}.${res.conflitos?`\n${res.conflitos} data(s) foram puladas por conflito.`:""}`);
+    }catch(e){alert("Não foi possível renovar.\n\n"+msgErro(e));}
+  };
   const abrirEditar=(r)=>{
     if(!r)return;
     const isOwn=r.userId===userProfile.uid;
@@ -1579,6 +1719,7 @@ function AgendaView({reservas,setReservas,users,userProfile,config,isManager,car
         onEditar={(escopo)=>{setEscopoEdicao(escopo||"unica");setEditando(acoes);setSlotPre(null);setModalAberto(true);setAcoes(null);}}
         onExcluir={()=>{setExcluindo(acoes);setAcoes(null);}}
         onDesconto={()=>{setDesconto(acoes);setAcoes(null);}}
+        onRenovar={()=>{const r=acoes;setAcoes(null);renovarEste(r);}}
       />}
       {desconto&&<ModalDesconto reserva={desconto} reservas={reservas} onClose={()=>setDesconto(null)} onConfirm={confirmarDesconto} isManager={isManager}/>}
     </div>
@@ -1605,10 +1746,11 @@ function PendenciasView({userProfile,reservas,lancamentos,config}){
   const modoLabel={avulsa:"Hora Avulsa",periodo:"Período",mensal:"Mensal"};
   const reservasMes=minhas.filter(r=>r.date?.slice(0,7)===mesStr);
   const multasMes=lancamentosMeus.filter(l=>(l.date?.slice(0,7)===mesStr)||(l.criadoEm?.slice(0,7)===mesStr));
-  const pendenteReservas=reservasMes.filter(r=>!r.pago).reduce((s,r)=>s+Number(r.valor||0),0);
-  const pendenteMultas=multasMes.filter(l=>!l.pago&&l.valor>0).reduce((s,l)=>s+Number(l.valor||0),0);
-  const totalPendente=pendenteReservas+pendenteMultas;
-  const tudoPago=totalPendente===0&&(reservasMes.length>0||multasMes.length>0);
+  const cobMes=calcCobrancaUsuario(userProfile.uid,mesStr,reservas,lancamentos,config);
+  const pendenteReservas=cobMes.pendenteReservas;
+  const pendenteMultas=cobMes.pendenteMultas;
+  const totalPendente=cobMes.pendente;
+  const tudoPago=totalPendente===0&&(cobMes.reservas.length>0||cobMes.multas.length>0);
 
   return(
     <div>
@@ -1796,7 +1938,7 @@ function InicioProView({userProfile,reservas,lancamentos,config,irParaAgenda,irP
 }
 
 
-function DashboardView({reservas,lancamentos,users,setUsers,config}){
+function DashboardView({reservas,setReservas,lancamentos,users,setUsers,config,carregarIntervalo}){
   const salas=config.salas||[];
   const hojeStr=today();
   const mes=hojeStr.slice(0,7);
@@ -1806,8 +1948,6 @@ function DashboardView({reservas,lancamentos,users,setUsers,config}){
   // Reservas do mês
   const mesRes=reservas.filter(r=>r.date?.slice(0,7)===mes||(r.modo==="mensal"&&r.mesMensal===mes));
   const totalValor=mesRes.reduce((s,r)=>s+Number(r.valor||0),0);
-  const totalPago=mesRes.filter(r=>r.pago).reduce((s,r)=>s+Number(r.valor||0),0);
-  const totalPendente=totalValor-totalPago;
 
   // Reservas de hoje ordenadas
   const hojRes=reservas.filter(r=>r.date===hojeStr).sort((a,b)=>a.horaInicio.localeCompare(b.horaInicio));
@@ -1830,19 +1970,20 @@ function DashboardView({reservas,lancamentos,users,setUsers,config}){
   });
 
   // Profissionais com pendências no mês
-  const pendencias=[];
+  // Mesma conta da aba Cobranças (já com desconto por volume)
+  const pendencias=[];let totalPago=0;
   const idsVistos=new Set();
-  mesRes.forEach(r=>{if(!r.pago&&r.userId&&!idsVistos.has(r.userId)){idsVistos.add(r.userId);}});
+  mesRes.forEach(r=>{if(r.userId)idsVistos.add(r.userId);});
   const multasMes=lancamentos.filter(l=>l.date?.slice(0,7)===mes||l.criadoEm?.slice(0,7)===mes);
-  multasMes.forEach(l=>{if(!l.pago&&l.userId)idsVistos.add(l.userId);});
+  multasMes.forEach(l=>{if(l.userId)idsVistos.add(l.userId);});
   idsVistos.forEach(uid=>{
     const nome=mesRes.find(r=>r.userId===uid)?.userName||multasMes.find(l=>l.userId===uid)?.userName||uid;
-    const valorRes=mesRes.filter(r=>r.userId===uid&&!r.pago).reduce((s,r)=>s+Number(r.valor||0),0);
-    const valorMul=multasMes.filter(l=>l.userId===uid&&!l.pago).reduce((s,l)=>s+Number(l.valor||0),0);
-    const total=valorRes+valorMul;
-    if(total>0)pendencias.push({uid,nome,total});
+    const c=calcCobrancaUsuario(uid,mes,reservas,lancamentos,config);
+    totalPago+=c.pago;
+    if(c.pendente>0)pendencias.push({uid,nome,total:c.pendente});
   });
   pendencias.sort((a,b)=>b.total-a.total);
+  const totalPendente=pendencias.reduce((s,p)=>s+p.total,0);
 
   // Cor do indicador de sala agora
   const salaOcupadaAgora=new Set(agoraClinica.map(r=>r.sala));
@@ -1877,7 +2018,7 @@ function DashboardView({reservas,lancamentos,users,setUsers,config}){
         <div style={{fontSize:12,color:C.muted}}>{MONTH_FULL[agora.getMonth()]} {agora.getFullYear()} · {fmt(hojeStr)}</div>
       </div>
 
-      <SeriesAcabando reservas={reservas} users={users} setUsers={setUsers} config={config}/>
+      <SeriesAcabando reservas={reservas} setReservas={setReservas} users={users} setUsers={setUsers} config={config} carregarIntervalo={carregarIntervalo}/>
 
       {/* Agora na clínica */}
       <Card style={{marginBottom:12,border:agoraClinica.length>0?`2px solid ${C.accent}`:undefined}}>
@@ -1907,7 +2048,7 @@ function DashboardView({reservas,lancamentos,users,setUsers,config}){
         return(
           <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:12}}>
             <Stat label="Reservas no mês" value={mesRes.length} sub={`${horasMes.toFixed(0)}h · hoje: ${hojRes.length}`}/>
-            <Stat label="Faturamento" value={fmtR(totalValor)} color={C.text}/>
+            <Stat label="Faturamento" value={fmtR(totalPago+totalPendente)} color={C.text}/>
             <Stat label="Recebido" value={fmtR(totalPago)} color={C.success}/>
             <Stat label="A receber" value={fmtR(totalPendente)} color={totalPendente>0?C.warning:C.success}/>
           </div>
@@ -2227,8 +2368,8 @@ function CobrancasView({reservas,setReservas,lancamentos,setLancamentos,users,se
     let linhas="";
     for(const pro of profSort){
       const totalDevido=(pro.total-pro.pago);
-      const valorFinal=pro.faixaAtingida?pro.totalResComDesconto+pro.totalMul:pro.total;
-      const valorPendente=Math.max(0,valorFinal-pro.pago);
+      const valorFinal=pro.valorFinal;
+      const valorPendente=pro.pendente;
 
       if(isDetalhado){
         const reservasOrdenadas=[...pro.reservas].sort((a,b)=>a.date<b.date?-1:1);
@@ -2595,7 +2736,7 @@ ${linhas}
 
 
 
-function ProfissionaisView({users,setUsers,reservas,setReservas,carregarIntervalo,carregarReservasDoUsuario}){
+function ProfissionaisView({users,setUsers,reservas,setReservas,carregarIntervalo,carregarReservasDoUsuario,config}){
   const[modal,setModal]=useState(false);
   const[editando,setEditando]=useState(null);
   const[form,setForm]=useState({nome:"",email:"",senha:"",role:"professional",color:"#4A7C4E"});
@@ -2608,88 +2749,25 @@ function ProfissionaisView({users,setUsers,reservas,setReservas,carregarInterval
   const[estendendo,setEstendendo]=useState(false);
   const[resultadoExtensao,setResultadoExtensao]=useState(null); // {series, criadas}
 
-  // Espelha cada horário recorrente existente até 6 meses a partir de hoje
+  // Renova horários fixos até 6 meses a partir de hoje (todos os profissionais ou só um)
   const estenderSeries=async()=>{
     setEstendendo(true);
     setResultadoExtensao(null);
     try{
-      const addDays=(dateStr,n)=>{const d=new Date(dateStr+"T12:00:00Z");d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10);};
-      const addMonths=(dateStr,n)=>{const d=new Date(dateStr+"T12:00:00Z");d.setUTCMonth(d.getUTCMonth()+n);return d.toISOString().slice(0,10);};
-      const hoje=new Date().toISOString().slice(0,10);
-      const dataLimite=addMonths(hoje,6);
-      // Garante que o período inteiro (hoje até 7 meses) está carregado e usa a lista mais recente
-      const todas=await carregarIntervalo(hoje,addMonths(hoje,7));
-      const recorrentes=todas.filter(r=>r.date&&(r.recorrencia==="semanal"||r.recorrencia==="quinzenal"||r.recorrencia==="parceria"));
-      // Cada horário (sala + hora + profissional) é uma série própria, mesmo que compartilhem serieId
-      const grupos={};
-      for(const r of recorrentes){
-        const k=`${r.sala}|${r.horaInicio}|${r.horaFim}|${r.userId||r.userName||"?"}|${r.recorrencia}`;
-        if(!grupos[k])grupos[k]=[];
-        grupos[k].push(r);
-      }
-      const dias=["domingo","segunda","terça","quarta","quinta","sexta","sábado"];
-      const chave=r=>`${r.userId||r.userName||"?"}|${r.sala}|${r.horaInicio}|${new Date(r.date+"T12:00:00").getDay()}`;
-      const comFimDefinido=new Set();
-      const novas=[];let seriesExtendidas=0;
-      for(const rs of Object.values(grupos)){
-        const sorted=rs.sort((a,b)=>a.date.localeCompare(b.date));
-        if(!sorted.some(r=>r.date>=hoje))continue; // série já encerrada
-        if(sorted.some(r=>r.semFim===false)){sorted.forEach(r=>comFimDefinido.add(chave(r)));continue;} // série com data final definida: não estender
-        const ultima=sorted[sorted.length-1];
-        // modelo: a ocorrência mais recente que não seja exceção pontual
-        const modelo=[...sorted].reverse().find(r=>!r.excecao)||ultima;
-        const intervalo=modelo.recorrencia==="quinzenal"?14:7;
-        const existentes=new Set(sorted.map(r=>r.date));
-        const serieId=modelo.serieId||uid();
-        const serieInicio=modelo.serieInicio||sorted[0].date;
-        let d=addDays(ultima.date,intervalo);
-        let criou=false;
-        while(d<=dataLimite){
-          if(!existentes.has(d)){
-            const nova={...modelo,date:d,serieId,serieInicio,serieFim:dataLimite,semFim:true};
-            delete nova.id;delete nova.pago;delete nova.excecao;
-            novas.push(nova);criou=true;
-          }
-          d=addDays(d,intervalo);
-        }
-        if(criou)seriesExtendidas++;
-      }
-      // Lista horários das próximas 4 semanas que NÃO terão continuação daqui a 2 meses, com o motivo
-      const longe=addDays(hoje,60);
-      const comContinuacao=new Set([...todas,...novas].filter(r=>r.date>=longe).map(chave));
-      const faltando={};
-      for(const r of todas){
-        if(r.date<hoje||r.date>addDays(hoje,28))continue;
-        const k=chave(r);
-        if(comContinuacao.has(k)||faltando[k])continue;
-        const ult=todas.filter(x=>chave(x)===k).map(x=>x.date).sort().pop();
-        const motivo=(r.semFim===false||comFimDefinido.has(k))?"série com data final definida"
-          :(r.recorrencia==="semanal"||r.recorrencia==="quinzenal"||r.recorrencia==="parceria")?`não consegui estender (me avise) — última data nesse horário: ${ult}`
-          :"reserva avulsa, não marcada como fixa";
-        faltando[k]=`• ${r.userName||"?"} · ${dias[new Date(r.date+"T12:00:00").getDay()]} ${r.horaInicio}–${r.horaFim} · ${r.sala} (${motivo})`;
-      }
-      const listaFalta=Object.values(faltando);
-      const textoFalta=listaFalta.length?`\n\nNÃO serão repetidos em ${dataLimite.slice(0,7)}:\n${listaFalta.slice(0,40).join("\n")}${listaFalta.length>40?`\n... e mais ${listaFalta.length-40}`:""}`:"";
-      if(novas.length===0){
-        if(listaFalta.length)alert("Nada novo para criar."+textoFalta);
-        setResultadoExtensao({series:0,criadas:0});setEstendendo(false);return;
-      }
-      if(!window.confirm(`Vai criar ${novas.length} reservas em ${seriesExtendidas} horários, até ${dataLimite}.${textoFalta}\n\nContinuar?`)){setEstendendo(false);return;}
-      // Grava em lotes, com os IDs reais do Firestore
-      const comIds=[];
-      for(let i=0;i<novas.length;i+=400){
-        const batch=writeBatch(db);
-        novas.slice(i,i+400).forEach(r=>{
-          const ref=doc(collection(db,"reservas"));
-          batch.set(ref,cleanObj(r));
-          comIds.push({...r,id:ref.id});
-        });
-        await comTimeout(batch.commit());
-      }
-      setReservas(prev=>[...prev,...comIds]);
-      setResultadoExtensao({series:seriesExtendidas,criadas:novas.length});
+      const res=await executarRenovacao({carregarIntervalo,setReservas,incluirFixas:false,listarFaltando:true,salas:config?.salas,titulo:"Estender os horários fixos de TODOS os profissionais"});
+      if(res)setResultadoExtensao({series:res.series,criadas:res.criadas});
     }catch(e){alert("Não foi possível estender as séries.\n\n"+msgErro(e));}
     setEstendendo(false);
+  };
+  const[renovandoUid,setRenovandoUid]=useState(null);
+  const renovarProfissional=async(u)=>{
+    const id=u.uid||u.id;
+    setRenovandoUid(id);
+    try{
+      const res=await executarRenovacao({carregarIntervalo,setReservas,incluirFixas:false,salas:config?.salas,filtro:(k,r)=>r.userId===id,titulo:`Renovar os horários fixos de ${u.nome||"este profissional"}`});
+      if(res&&res.criadas>0)alert(`✅ ${res.criadas} reserva(s) criada(s) para ${u.nome||"o profissional"}, até ${fmt(res.dataLimite)}.${res.conflitos?`\n${res.conflitos} data(s) foram puladas por conflito.`:""}`);
+    }catch(e){alert("Não foi possível renovar.\n\n"+msgErro(e));}
+    setRenovandoUid(null);
   };
 
   const listaParaExportar=()=>users.filter(u=>(u.uid||u.id)&&u.role!=="manager").map(u=>({nome:u.nome||"",email:u.email||"",whatsapp:u.whatsapp||""})).sort((a,b)=>a.nome.localeCompare(b.nome,"pt-BR"));
@@ -2846,8 +2924,8 @@ function ProfissionaisView({users,setUsers,reservas,setReservas,carregarInterval
       <Card style={{marginBottom:16,background:C.accentLight,border:`1px solid ${C.accent}44`}}>
         <div style={{display:"flex",alignItems:"center",gap:12,flexWrap:"wrap"}}>
           <div style={{flex:1,minWidth:0}}>
-            <div style={{fontSize:13,fontWeight:700,color:C.text}}>🔄 Estender séries recorrentes</div>
-            <div style={{fontSize:12,color:C.textMid,marginTop:2}}>Garante que todas as séries semanais e quinzenais ativas vão até 6 meses a partir do início.</div>
+            <div style={{fontSize:13,fontWeight:700,color:C.text}}>🔄 Estender de todos os profissionais</div>
+            <div style={{fontSize:12,color:C.textMid,marginTop:2}}>Estende todos os horários fixos (semanal, quinzenal, parceria) até 6 meses a partir de hoje. Datas ocupadas por outro profissional são puladas e listadas antes de gravar. Para renovar só um profissional, use o botão Renovar no cartão dele.</div>
             {resultadoExtensao&&(
               resultadoExtensao.criadas===0
                 ?<div style={{fontSize:12,color:C.textMid,marginTop:4}}>✅ Todas as séries já estão com 6 meses garantidos.</div>
@@ -2855,7 +2933,7 @@ function ProfissionaisView({users,setUsers,reservas,setReservas,carregarInterval
             )}
           </div>
           <Btn onClick={estenderSeries} disabled={estendendo} style={{flexShrink:0}}>
-            {estendendo?"Processando...":"Estender agora"}
+            {estendendo?"Processando...":"Estender todos"}
           </Btn>
         </div>
       </Card>
@@ -2891,6 +2969,7 @@ function ProfissionaisView({users,setUsers,reservas,setReservas,carregarInterval
           </div>
           <div style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap",justifyContent:"flex-end"}}>
             <div style={{width:20,height:20,borderRadius:"50%",background:u.color||C.accent,border:`2px solid ${C.border}`}}/>
+            {u.role!=="manager"&&<Btn variant="secondary" small disabled={renovandoUid===(u.uid||u.id)||estendendo} onClick={()=>renovarProfissional(u)}>{renovandoUid===(u.uid||u.id)?"Renovando...":"🔄 Renovar horários"}</Btn>}
             <Btn variant="secondary" small onClick={()=>abrirEditar(u)}>✏️ Editar</Btn>
             {/* Botão de merge manual: aparece quando existe outro profissional com nome parecido */}
             {profissionais.filter(o=>(o.uid||o.id)!==(u.uid||u.id)&&normNome(o.nome)===normNome(u.nome)).map(outro=>(
@@ -3693,7 +3772,7 @@ export default function App(){
 
       {/* Conteúdo */}
       <div style={{padding:"12px 12px",maxWidth:900,margin:"0 auto"}}>
-        {view==="dashboard"&&isManager&&<DashboardView reservas={reservas} lancamentos={lancamentos} users={users} setUsers={setUsers} config={config}/>}
+        {view==="dashboard"&&isManager&&<DashboardView reservas={reservas} setReservas={setReservas} lancamentos={lancamentos} users={users} setUsers={setUsers} config={config} carregarIntervalo={carregarIntervalo}/>}
         {erroGeral&&<div style={{background:C.dangerLight,color:C.danger,border:`1px solid ${C.danger}33`,borderRadius:8,padding:"8px 12px",fontSize:13,marginBottom:12}}>{erroGeral}</div>}
         {view==="inicio"&&!isManager&&<InicioProView userProfile={userProfile} reservas={reservas} lancamentos={lancamentos} config={config} irParaAgenda={()=>setView("agenda")} irParaPendencias={()=>setView("pendencias")}/>}
         {view==="agenda"&&<AgendaView reservas={reservas} setReservas={setReservas} users={users} userProfile={userProfile} config={config} isManager={isManager} carregarIntervalo={carregarIntervalo} carregarReservasDoUsuario={carregarReservasDoUsuario}/>}
@@ -3702,7 +3781,7 @@ export default function App(){
         {view==="pendencias"&&!isManager&&<PendenciasView userProfile={userProfile} reservas={reservas} lancamentos={lancamentos} config={config}/>}
         {view==="financeiro"&&isManager&&(despOk?<FinanceiroView reservas={reservas} lancamentos={lancamentos} despesas={despesas} setDespesas={setDespesas} lancamentosAll={lancamentos} setLancamentos={setLancamentos} config={config} carregarIntervalo={carregarIntervalo}/>:telaCarregando)}
         {view==="historico"&&isManager&&(histOk?<HistoricoView historico={historico} users={users} reservas={reservas}/>:telaCarregando)}
-        {view==="profissionais"&&isManager&&<ProfissionaisView users={users} setUsers={setUsers} reservas={reservas} setReservas={setReservas} carregarIntervalo={carregarIntervalo} carregarReservasDoUsuario={carregarReservasDoUsuario}/>}
+        {view==="profissionais"&&isManager&&<ProfissionaisView users={users} setUsers={setUsers} reservas={reservas} setReservas={setReservas} carregarIntervalo={carregarIntervalo} carregarReservasDoUsuario={carregarReservasDoUsuario} config={config}/>}
         {view==="configuracoes"&&isManager&&<ConfigView config={config} setConfig={setConfig}/>}
       </div>
     </div>
