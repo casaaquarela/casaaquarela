@@ -828,23 +828,89 @@ function GradeSemanal({reservas,users,semanaBase,onSlotClick,onBlockClick,config
   );
 }
 
-function AlertasVencimento({reservas}){
-  const hoje=today();const em30=addDays(hoje,30);
-  const series={};
-  reservas.forEach(r=>{if(r.serieId&&r.serieFim){if(!series[r.serieId]||r.serieFim>series[r.serieId].serieFim)series[r.serieId]=r;}});
-  const vencendo=Object.values(series).filter(r=>r.serieFim>=hoje&&r.serieFim<=em30);
-  if(!vencendo.length)return null;
+function SeriesAcabando({reservas,users,setUsers,config}){
+  const hoje=hojeLocal();const em30=addDays(hoje,30);
+  const[pedindoTel,setPedindoTel]=useState(null);
+  const plural=["Domingos","Segundas","Terças","Quartas","Quintas","Sextas","Sábados"];
+  // Cada horário fixo (profissional + sala + hora + dia da semana + tipo) é uma série
+  const grupos={};
+  reservas.forEach(r=>{
+    if(!r.date||!r.userId)return;
+    if(!(r.recorrencia==="semanal"||r.recorrencia==="quinzenal"||r.recorrencia==="parceria"))return;
+    const dow=new Date(r.date+"T12:00:00").getDay();
+    const k=`${r.userId}|${r.sala}|${r.horaInicio}|${r.horaFim}|${dow}|${r.recorrencia}`;
+    const g=grupos[k]||(grupos[k]={userId:r.userId,nome:r.userName,sala:r.sala,horaInicio:r.horaInicio,horaFim:r.horaFim,dow,recorrencia:r.recorrencia,ultima:r.date});
+    if(r.date>g.ultima)g.ultima=r.date;
+    if(r.userName)g.nome=r.userName;
+  });
+  const acabando=Object.values(grupos).filter(g=>g.ultima>=hoje&&g.ultima<=em30);
+  if(!acabando.length)return null;
+  const porPro={};
+  acabando.forEach(g=>{(porPro[g.userId]||(porPro[g.userId]={userId:g.userId,nome:g.nome,itens:[]})).itens.push(g);});
+  const lista=Object.values(porPro).map(p=>({...p,itens:p.itens.sort((a,b)=>a.ultima.localeCompare(b.ultima)||a.horaInicio.localeCompare(b.horaInicio))})).sort((a,b)=>a.itens[0].ultima.localeCompare(b.itens[0].ultima)||(a.nome||"").localeCompare(b.nome||"","pt-BR"));
+  const salaLabel=(id)=>(config.salas||[]).find(x=>x.id===id)?.label||id;
+  const usuarioDe=(id)=>users.find(x=>(x.uid||x.id)===id);
+  const chaveCiclo=(p)=>p.itens[0].ultima;
+  const textoItem=(g)=>`• ${plural[g.dow]}${g.recorrencia==="quinzenal"?" (quinzenal)":g.recorrencia==="parceria"?" (parceria)":""}, ${g.horaInicio} às ${g.horaFim} (${salaLabel(g.sala)}): até ${fmt(g.ultima)}`;
+  const mensagem=(p)=>`Olá, ${primeiroNome(p.nome||"")}! Tudo bem?\n\nSeus horários fixos na ${config?.nomeClinica||"Casa Aquarela"} estão chegando ao fim:\n${p.itens.map(textoItem).join("\n")}\n\nVocê quer renovar por mais 6 meses? Se sim, é só me responder aqui que eu renovo para você. Se quiser mudar ou encerrar algum horário, me avise também.\n\nObrigado!`;
+  const salvar=async(userId,campos)=>{
+    const u=usuarioDe(userId);const docId=u?(u.uid||u.id):userId;
+    await comTimeout(setDoc(doc(db,"users",docId),campos,{merge:true}));
+    setUsers(prev=>prev.map(x=>(x.uid||x.id)===docId?{...x,...campos,renovacaoAvisada:campos.renovacaoAvisada?{...(x.renovacaoAvisada||{}),...campos.renovacaoAvisada}:x.renovacaoAvisada}:x));
+  };
+  const marcar=async(p,flag)=>{
+    try{await salvar(p.userId,{renovacaoAvisada:{[chaveCiclo(p)]:flag?new Date().toISOString():null}});}
+    catch(e){alert("Não foi possível salvar a marcação.\n\n"+msgErro(e));}
+  };
+  const quando=(p)=>usuarioDe(p.userId)?.renovacaoAvisada?.[chaveCiclo(p)]||null;
+  const fmtQuando=(iso)=>{try{return new Date(iso).toLocaleString("pt-BR",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"});}catch(e){return "";}};
+  const salvarTelEAbrir=async(p)=>{
+    const tel=pedindoTel?.valor||"";
+    if(!normalizarWhatsApp(tel)){setPedindoTel(t=>({...t,erro:"Número inválido. Use DDD + número, ex: (11) 99999-9999."}));return;}
+    window.open(linkWhatsApp(tel,mensagem(p)),"_blank","noopener");
+    try{await salvar(p.userId,{whatsapp:tel.trim(),renovacaoAvisada:{[chaveCiclo(p)]:new Date().toISOString()}});setPedindoTel(null);}
+    catch(e){setPedindoTel(t=>({...t,erro:"O WhatsApp abriu, mas não consegui salvar o número: "+msgErro(e)}));}
+  };
+  const estilo={display:"inline-flex",alignItems:"center",gap:6,background:"#25D366",color:"#fff",border:"none",borderRadius:8,padding:"6px 12px",fontSize:12,fontWeight:700,cursor:"pointer",fontFamily:"inherit",textDecoration:"none",flexShrink:0};
   return(
-    <div style={{background:C.warningLight,border:`1px solid ${C.warning}44`,borderRadius:10,padding:"12px 16px",marginBottom:20}}>
-      <div style={{fontWeight:700,color:C.warning,marginBottom:6,fontSize:14}}>⚠️ Recorrências vencendo em 30 dias</div>
-      {vencendo.map(r=>(<div key={r.serieId} style={{fontSize:13,color:C.textMid,marginBottom:2}}>
-        Série de <strong>{r.userName}</strong> — iniciada em {fmt(r.serieInicio)}, vence em <strong>{fmt(r.serieFim)}</strong>
-      </div>))}
+    <div style={{background:C.warningLight,border:`1px solid ${C.warning}55`,borderRadius:12,padding:"14px 16px",marginBottom:16}}>
+      <div style={{fontWeight:800,color:C.warning,fontSize:14}}>⏳ Horários fixos terminando nos próximos 30 dias</div>
+      <div style={{fontSize:12,color:C.textMid,margin:"2px 0 10px"}}>Avise o profissional pelo WhatsApp. Quando ele confirmar, use "Estender agora" em Profissionais para renovar por mais 6 meses.</div>
+      {lista.map(p=>{
+        const u=usuarioDe(p.userId);const q=quando(p);
+        const link=linkWhatsApp(u?.whatsapp,mensagem(p));
+        return(
+          <div key={p.userId} style={{background:C.white,border:`1px solid ${C.border}`,borderRadius:10,padding:"10px 12px",marginBottom:8}}>
+            <div style={{display:"flex",alignItems:"flex-start",gap:10,flexWrap:"wrap"}}>
+              <div style={{flex:1,minWidth:180}}>
+                <div style={{fontWeight:800,color:C.text,fontSize:14}}>{p.nome||"Profissional"}</div>
+                {p.itens.map((g,i)=>(<div key={i} style={{fontSize:12,color:C.textMid,marginTop:2}}>{plural[g.dow]}{g.recorrencia==="quinzenal"?" (quinzenal)":g.recorrencia==="parceria"?" (parceria)":""} · {g.horaInicio}–{g.horaFim} · {salaLabel(g.sala)} · termina em <strong>{fmt(g.ultima)}</strong></div>))}
+              </div>
+              {link
+                ?<a href={link} target="_blank" rel="noopener noreferrer" onClick={()=>marcar(p,true)} style={estilo}>💬 Avisar</a>
+                :<button onClick={()=>setPedindoTel({userId:p.userId,valor:"",erro:""})} style={{...estilo,background:C.surfaceAlt,color:C.textMid,border:`1px solid ${C.border}`}}>💬 Cadastrar WhatsApp</button>}
+            </div>
+            <label style={{display:"flex",alignItems:"center",gap:8,marginTop:8,fontSize:12,color:q?C.success:C.textMid,cursor:"pointer"}}>
+              <input type="checkbox" checked={!!q} onChange={e=>marcar(p,e.target.checked)} style={{width:17,height:17,accentColor:C.accent}}/>
+              {q?`Aviso enviado · aberto em ${fmtQuando(q)}`:"Aviso enviado"}
+            </label>
+            {pedindoTel&&pedindoTel.userId===p.userId&&(
+              <div style={{background:C.surfaceAlt,borderRadius:10,padding:10,marginTop:8}}>
+                <div style={{fontSize:12,color:C.textMid,marginBottom:6}}>Sem WhatsApp cadastrado. Digite o número (com DDD):</div>
+                <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+                  <input type="tel" inputMode="tel" placeholder="(11) 99999-9999" value={pedindoTel.valor} onChange={e=>setPedindoTel(t=>({...t,valor:e.target.value,erro:""}))} style={{flex:1,minWidth:150,background:C.white,border:`1px solid ${C.border}`,borderRadius:8,padding:"7px 10px",fontSize:14,fontFamily:"inherit"}}/>
+                  <Btn small onClick={()=>salvarTelEAbrir(p)}>Salvar e abrir WhatsApp</Btn>
+                  <Btn small variant="secondary" onClick={()=>setPedindoTel(null)}>Cancelar</Btn>
+                </div>
+                {pedindoTel.erro&&<div style={{fontSize:12,color:C.danger,marginTop:6}}>{pedindoTel.erro}</div>}
+              </div>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }
-
-
 
 
 function ModalDesconto({reserva,reservas,onClose,onConfirm,isManager}){
@@ -1730,7 +1796,7 @@ function InicioProView({userProfile,reservas,lancamentos,config,irParaAgenda,irP
 }
 
 
-function DashboardView({reservas,lancamentos,users,config}){
+function DashboardView({reservas,lancamentos,users,setUsers,config}){
   const salas=config.salas||[];
   const hojeStr=today();
   const mes=hojeStr.slice(0,7);
@@ -1810,6 +1876,8 @@ function DashboardView({reservas,lancamentos,users,config}){
         <h2 style={{margin:"0 0 2px",color:C.text,fontSize:20,fontWeight:800}}>Dashboard</h2>
         <div style={{fontSize:12,color:C.muted}}>{MONTH_FULL[agora.getMonth()]} {agora.getFullYear()} · {fmt(hojeStr)}</div>
       </div>
+
+      <SeriesAcabando reservas={reservas} users={users} setUsers={setUsers} config={config}/>
 
       {/* Agora na clínica */}
       <Card style={{marginBottom:12,border:agoraClinica.length>0?`2px solid ${C.accent}`:undefined}}>
@@ -1911,8 +1979,130 @@ function DashboardView({reservas,lancamentos,users,config}){
         </Card>
       )}
 
-      {/* Alertas de vencimento — movido para o final, menos urgente visualmente */}
-      <AlertasVencimento reservas={reservas}/>
+    </div>
+  );
+}
+
+
+function OcupacaoView({reservas,config,carregarIntervalo}){
+  const salas=config.salas||[];
+  const[mes,setMes]=useState(new Date().getMonth());
+  const[ano,setAno]=useState(new Date().getFullYear());
+  const mesStr=`${ano}-${String(mes+1).padStart(2,"0")}`;
+  const{carregando,erroCarga}=useIntervalo(carregarIntervalo,`${mesStr}-01`,`${mesStr}-31`);
+  const navMes=(dir)=>{
+    if(dir===-1&&mes===0){setMes(11);setAno(a=>a-1);}
+    else if(dir===1&&mes===11){setMes(0);setAno(a=>a+1);}
+    else setMes(m=>m+dir);
+  };
+  const abre=Math.floor(horaParaMin(config.horaInicio||"08:00")/60);
+  const fecha=Math.ceil(horaParaMin(config.horaFim||"21:00")/60);
+  const fechaDia=(dow)=>dow===6?Math.min(fecha,16):fecha; // sábado até 16h; domingo fechado
+  const diasNoMes=new Date(ano,mes+1,0).getDate();
+  const nSalas=Math.max(1,salas.length);
+  // quantas vezes cada dia da semana aparece no mês
+  const ocorrencias=[0,0,0,0,0,0,0];
+  for(let d=1;d<=diasNoMes;d++)ocorrencias[new Date(ano,mes,d,12).getDay()]++;
+  const doMes=reservas.filter(r=>r.date?.slice(0,7)===mesStr&&r.modo!=="mensal"&&r.horaInicio&&r.horaFim);
+  // horas reservadas por (dia da semana, hora) e por sala
+  const celula={};const porSala={};
+  doMes.forEach(r=>{
+    const dow=new Date(r.date+"T12:00:00").getDay();
+    const ini=horaParaMin(r.horaInicio),fim=horaParaMin(r.horaFim);
+    for(let h=Math.floor(ini/60);h<Math.ceil(fim/60);h++){
+      const sobreposto=Math.max(0,Math.min(fim,(h+1)*60)-Math.max(ini,h*60))/60;
+      if(sobreposto<=0)continue;
+      const k=dow+"|"+h;celula[k]=(celula[k]||0)+sobreposto;
+      porSala[r.sala]=(porSala[r.sala]||0)+(h>=abre&&h<fechaDia(dow)?sobreposto:0);
+    }
+  });
+  const horas=[];for(let h=abre;h<fecha;h++)horas.push(h);
+  const dias=[1,2,3,4,5,6];
+  const taxa=(dow,h)=>{
+    if(h>=fechaDia(dow))return null;
+    const cap=ocorrencias[dow]*nSalas;
+    return cap>0?Math.min(1,(celula[dow+"|"+h]||0)/cap):0;
+  };
+  // capacidade e ocupação por sala
+  let capSala=0;
+  dias.forEach(dow=>{for(let h=abre;h<fechaDia(dow);h++)capSala+=ocorrencias[dow];});
+  const resumoSalas=salas.map(sl=>{
+    const hr=porSala[sl.id]||0;
+    const receita=doMes.filter(r=>r.sala===sl.id).reduce((t,r)=>t+Number(r.valor||0),0);
+    return{...sl,horas:hr,pct:capSala>0?Math.min(100,hr/capSala*100):0,receita};
+  });
+  const totalHoras=resumoSalas.reduce((t,x)=>t+x.horas,0);
+  const pctGeral=capSala*nSalas>0?totalHoras/(capSala*nSalas)*100:0;
+  const receitaTotal=resumoSalas.reduce((t,x)=>t+x.receita,0);
+  const nomeDia=["Dom","Seg","Ter","Qua","Qui","Sex","Sáb"];
+  const nomeDiaLongo=["domingo","segunda","terça","quarta","quinta","sexta","sábado"];
+  // horários mais vazios (oportunidades)
+  const vazios=[];
+  dias.forEach(dow=>{horas.forEach(h=>{const t=taxa(dow,h);if(t!==null)vazios.push({dow,h,t});});});
+  vazios.sort((a,b)=>a.t-b.t||a.dow-b.dow||a.h-b.h);
+  const maisVazios=vazios.slice(0,6);
+  const cor=(t)=>t===null?"#f0f0f0":`rgba(74,124,78,${(0.06+0.86*t).toFixed(2)})`;
+  return(
+    <div>
+      <h2 style={{margin:"0 0 4px",color:C.text,fontSize:22,fontWeight:800}}>Ocupação</h2>
+      <div style={{fontSize:12,color:C.muted,marginBottom:14}}>Quanto do espaço está reservado, por dia da semana e horário.</div>
+      <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:14,background:C.surface,border:`1px solid ${C.border}`,borderRadius:12,padding:"10px 16px"}}>
+        <button onClick={()=>navMes(-1)} style={{background:"none",border:"none",cursor:"pointer",fontSize:22,color:C.accent,fontWeight:700,padding:"0 8px"}}>←</button>
+        <div style={{fontWeight:800,color:C.text,fontSize:16}}>{MONTH_FULL[mes]} {ano}</div>
+        <button onClick={()=>navMes(1)} style={{background:"none",border:"none",cursor:"pointer",fontSize:22,color:C.accent,fontWeight:700,padding:"0 8px"}}>→</button>
+      </div>
+      {carregando&&<div style={{fontSize:12,color:C.muted,marginBottom:8}}>⏳ Carregando dados do mês...</div>}
+      {erroCarga&&<div style={{background:C.dangerLight,color:C.danger,borderRadius:8,padding:"6px 10px",fontSize:12,marginBottom:8}}>{erroCarga}</div>}
+
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(130px,1fr))",gap:12,marginBottom:16}}>
+        <Stat label="Ocupação geral" value={`${pctGeral.toFixed(0)}%`} color={C.accent}/>
+        <Stat label="Horas reservadas" value={`${totalHoras.toFixed(0)}h`} color={C.text}/>
+        <Stat label="Valor reservado" value={fmtR(receitaTotal)} color={C.text}/>
+      </div>
+
+      <Card style={{marginBottom:16}}>
+        <div style={{fontSize:14,fontWeight:800,color:C.text,marginBottom:12}}>Por sala</div>
+        {resumoSalas.map(sl=>(
+          <div key={sl.id} style={{marginBottom:12}}>
+            <div style={{display:"flex",justifyContent:"space-between",fontSize:13,marginBottom:4,gap:8,flexWrap:"wrap"}}>
+              <span style={{fontWeight:700,color:sl.cor}}>{sl.label}{sl.bloqueada?" (bloqueada)":""}</span>
+              <span style={{color:C.textMid}}>{sl.horas.toFixed(0)}h · {sl.pct.toFixed(0)}% · {fmtR(sl.receita)}</span>
+            </div>
+            <div style={{height:8,background:C.surfaceAlt,borderRadius:6,overflow:"hidden"}}><div style={{width:`${sl.pct}%`,height:"100%",background:sl.cor,borderRadius:6}}/></div>
+          </div>
+        ))}
+        <div style={{fontSize:11,color:C.muted}}>Percentual sobre o horário de funcionamento (segunda a sexta {String(abre).padStart(2,"0")}h às {String(fecha).padStart(2,"0")}h; sábado até 16h).</div>
+      </Card>
+
+      <Card style={{marginBottom:16,padding:14}}>
+        <div style={{fontSize:14,fontWeight:800,color:C.text,marginBottom:4}}>Mapa de ocupação</div>
+        <div style={{fontSize:12,color:C.muted,marginBottom:10}}>Quanto mais escuro, mais ocupado (média das {nSalas} salas no mês).</div>
+        <div style={{overflowX:"auto"}}>
+          <table style={{width:"100%",borderCollapse:"separate",borderSpacing:2,fontSize:11,tableLayout:"fixed"}}>
+            <thead><tr><th style={{width:42}}></th>{dias.map(d=>(<th key={d} style={{color:C.textMid,fontWeight:700,padding:"2px 0"}}>{nomeDia[d]}</th>))}</tr></thead>
+            <tbody>
+              {horas.map(h=>(
+                <tr key={h}>
+                  <td style={{color:C.muted,textAlign:"right",paddingRight:6,fontSize:10}}>{String(h).padStart(2,"0")}h</td>
+                  {dias.map(d=>{
+                    const t=taxa(d,h);
+                    return(<td key={d} style={{background:cor(t),borderRadius:4,height:28,textAlign:"center",color:t!==null&&t>0.55?"#fff":C.textMid,fontWeight:700}}>{t===null?"":(t>0?Math.round(t*100)+"%":"")}</td>);
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+
+      <Card style={{padding:14}}>
+        <div style={{fontSize:14,fontWeight:800,color:C.text,marginBottom:8}}>💡 Horários mais vazios do mês</div>
+        {maisVazios.map((x,i)=>(<div key={i} style={{display:"flex",justifyContent:"space-between",fontSize:13,padding:"6px 0",borderBottom:`1px solid ${C.border}`,color:C.textMid}}>
+          <span>{nomeDiaLongo[x.dow]}, {String(x.h).padStart(2,"0")}:00 às {String(x.h+1).padStart(2,"0")}:00</span>
+          <strong style={{color:x.t===0?C.danger:C.warning}}>{Math.round(x.t*100)}% ocupado</strong>
+        </div>))}
+        {maisVazios.length===0&&<div style={{fontSize:13,color:C.muted}}>Sem dados.</div>}
+      </Card>
     </div>
   );
 }
@@ -2278,11 +2468,12 @@ ${linhas}
       {aba==="detalhes"&&<>
       {/* Totais gerais */}
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(120px,1fr))",gap:12,marginBottom:24}}>
-        <Stat label="Reservas" value={fmtR(totalReservas)} color={C.text}/>
-        <Stat label="Multas" value={fmtR(totalMultas)} color={C.danger}/>
-        <Stat label="Total" value={fmtR(totalGeral)} color={C.text}/>
-        <Stat label="Recebido" value={fmtR(totalPago)} color={C.success}/>
-        <Stat label="Pendente" value={fmtR(totalGeral-totalPago)} color={C.warning}/>
+        <Stat label="Reservas" value={fmtR(porUser.reduce((t,p)=>t+p.totalRes,0))} color={C.text}/>
+        <Stat label="Multas" value={fmtR(porUser.reduce((t,p)=>t+p.totalMul,0))} color={C.danger}/>
+        {porUser.some(p=>p.faixaAtingida)&&<Stat label="Desc. volume" value={"− "+fmtR(porUser.reduce((t,p)=>t+(p.faixaAtingida?p.totalRes-p.totalResComDesconto:0),0))} color={C.success}/>}
+        <Stat label="Total" value={fmtR(porUser.reduce((t,p)=>t+p.valorFinal,0))} color={C.text}/>
+        <Stat label="Recebido" value={fmtR(porUser.reduce((t,p)=>t+(p.valorFinal-p.pendente),0))} color={C.success}/>
+        <Stat label="Pendente" value={fmtR(porUser.reduce((t,p)=>t+p.pendente,0))} color={C.warning}/>
       </div>
 
       {/* Por profissional */}
@@ -2294,8 +2485,8 @@ ${linhas}
           <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",flexWrap:"wrap",gap:8,marginBottom:8}}>
             <span style={{fontWeight:800,color:C.text,fontSize:15}}>{pro.name}</span>
             <div style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap"}}>
-              {pro.total-pro.pago>0
-                ?<><span style={{fontSize:13,color:C.warning,fontWeight:700}}>{fmtR(pro.total-pro.pago)} pendente</span>
+              {pro.pendente>0
+                ?<><span style={{fontSize:13,color:C.warning,fontWeight:700}}>{fmtR(pro.pendente)} pendente</span>
                   {botaoWhats(pro,true)}
                   <Btn variant="success" small onClick={()=>quitarTudo(pro.userId)}>Quitar tudo</Btn></>
                 :<span style={{fontSize:13,color:C.success,fontWeight:600}}>✓ Quitado</span>
@@ -2799,6 +2990,31 @@ function ConfigView({config,setConfig}){
     await setDoc(doc(db,"config","main"),novo);
     setConfig(novo);setSalvo(true);setTimeout(()=>setSalvo(false),2000);
   };
+  const[backupEstado,setBackupEstado]=useState("");
+  const[backupBusy,setBackupBusy]=useState(false);
+  const[ultimoBackup,setUltimoBackup]=useState(()=>{try{return localStorage.getItem("ultimoBackupCasaAquarela")||"";}catch(e){return "";}});
+  const fazerBackup=async()=>{
+    if(backupBusy)return;
+    setBackupBusy(true);setBackupEstado("Baixando os dados... pode levar alguns segundos.");
+    try{
+      const dados={geradoEm:new Date().toISOString(),versao:1};
+      const contagem={};
+      for(const col of ["reservas","users","lancamentos","despesas","historico","config"]){
+        setBackupEstado(`Baixando ${col}...`);
+        const snap=await comTimeout(getDocs(collection(db,col)),90000);
+        dados[col]=snap.docs.map(d=>({_id:d.id,...d.data()}));
+        contagem[col]=dados[col].length;
+      }
+      const url=URL.createObjectURL(new Blob([JSON.stringify(dados)],{type:"application/json"}));
+      const a=document.createElement("a");a.href=url;a.download=`backup-casa-aquarela-${hojeLocal()}.json`;document.body.appendChild(a);a.click();a.remove();
+      setTimeout(()=>URL.revokeObjectURL(url),4000);
+      const agora=new Date().toISOString();
+      try{localStorage.setItem("ultimoBackupCasaAquarela",agora);}catch(e){}
+      setUltimoBackup(agora);
+      setBackupEstado(`✓ Backup gerado: ${contagem.reservas} reservas, ${contagem.users} cadastros, ${contagem.lancamentos} lançamentos, ${contagem.despesas} despesas, ${contagem.historico} registros de histórico.`);
+    }catch(e){setBackupEstado("Não foi possível gerar o backup. "+msgErro(e));}
+    setBackupBusy(false);
+  };
   const editFaixa=(i,campo,val)=>setFaixas(fs=>fs.map((f,j)=>j===i?{...f,[campo]:Number(val)}:f));
   const setPeriodo=(k,campo,val)=>setForm(f=>({...f,periodos:{...f.periodos,[k]:{...f.periodos[k],[campo]:val}}}));
   const addSala=()=>setNovasSalas(s=>[...s,{id:uid(),label:`Sala ${s.length+1}`,cor:"#6366F1",corLight:"#EEF2FF"}]);
@@ -2863,6 +3079,15 @@ function ConfigView({config,setConfig}){
             </div>))}
           </div>
         </div>
+      </Card>
+      <Card style={{marginBottom:20}}>
+        <h3 style={{margin:"0 0 4px",color:C.text,fontSize:16,fontWeight:700}}>Backup dos dados</h3>
+        <p style={{margin:"0 0 12px",fontSize:13,color:C.muted}}>Baixa um arquivo com todas as reservas, cadastros, lançamentos, despesas e histórico. O arquivo contém dados pessoais dos profissionais: guarde em local seguro. Usa leituras do Firebase (milhares de documentos), então faça no máximo uma vez por semana.</p>
+        <div style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap"}}>
+          <Btn onClick={fazerBackup} disabled={backupBusy}>{backupBusy?"Gerando...":"⬇️ Baixar backup agora"}</Btn>
+          <span style={{fontSize:12,color:C.muted}}>{ultimoBackup?`Último backup neste aparelho: ${new Date(ultimoBackup).toLocaleString("pt-BR")}`:"Nenhum backup feito neste aparelho ainda."}</span>
+        </div>
+        {backupEstado&&<div style={{fontSize:13,color:backupEstado.startsWith("✓")?C.success:backupEstado.startsWith("Não")?C.danger:C.textMid,marginTop:10}}>{backupEstado}</div>}
       </Card>
       <Card style={{marginBottom:20}}>
         <h3 style={{margin:"0 0 4px",color:C.text,fontSize:16,fontWeight:700}}>Desconto por volume de horas</h3>
@@ -3436,7 +3661,7 @@ export default function App(){
   if(loadingData)return<div style={{minHeight:"100vh",background:C.bg,display:"flex",alignItems:"center",justifyContent:"center",color:C.muted,fontFamily:"system-ui"}}>Carregando dados...</div>;
   const telaCarregando=<div style={{padding:40,textAlign:"center",color:C.muted,fontSize:14}}>Carregando...</div>;
 
-  const navManager=[{id:"dashboard",icon:"📊",label:"Dashboard"},{id:"agenda",icon:"📅",label:"Agenda"},{id:"cobrancas",icon:"💰",label:"Cobranças"},{id:"financeiro",icon:"💵",label:"Financeiro"},{id:"historico",icon:"📋",label:"Histórico"},{id:"profissionais",icon:"👥",label:"Profissionais"},{id:"configuracoes",icon:"⚙️",label:"Config"}];
+  const navManager=[{id:"dashboard",icon:"📊",label:"Dashboard"},{id:"agenda",icon:"📅",label:"Agenda"},{id:"cobrancas",icon:"💰",label:"Cobranças"},{id:"ocupacao",icon:"📈",label:"Ocupação"},{id:"financeiro",icon:"💵",label:"Financeiro"},{id:"historico",icon:"📋",label:"Histórico"},{id:"profissionais",icon:"👥",label:"Profissionais"},{id:"configuracoes",icon:"⚙️",label:"Config"}];
   const navPro=[{id:"inicio",icon:"🏠",label:"Início"},{id:"agenda",icon:"📅",label:"Reservar"},{id:"pendencias",icon:"💰",label:"Pendências"}];
   const navItems=isManager?navManager:navPro;
   const isMobile=window.innerWidth<768;
@@ -3468,10 +3693,11 @@ export default function App(){
 
       {/* Conteúdo */}
       <div style={{padding:"12px 12px",maxWidth:900,margin:"0 auto"}}>
-        {view==="dashboard"&&isManager&&<DashboardView reservas={reservas} lancamentos={lancamentos} users={users} config={config}/>}
+        {view==="dashboard"&&isManager&&<DashboardView reservas={reservas} lancamentos={lancamentos} users={users} setUsers={setUsers} config={config}/>}
         {erroGeral&&<div style={{background:C.dangerLight,color:C.danger,border:`1px solid ${C.danger}33`,borderRadius:8,padding:"8px 12px",fontSize:13,marginBottom:12}}>{erroGeral}</div>}
         {view==="inicio"&&!isManager&&<InicioProView userProfile={userProfile} reservas={reservas} lancamentos={lancamentos} config={config} irParaAgenda={()=>setView("agenda")} irParaPendencias={()=>setView("pendencias")}/>}
         {view==="agenda"&&<AgendaView reservas={reservas} setReservas={setReservas} users={users} userProfile={userProfile} config={config} isManager={isManager} carregarIntervalo={carregarIntervalo} carregarReservasDoUsuario={carregarReservasDoUsuario}/>}
+        {view==="ocupacao"&&isManager&&<OcupacaoView reservas={reservas} config={config} carregarIntervalo={carregarIntervalo}/>}
         {view==="cobrancas"&&isManager&&<CobrancasView reservas={reservas} setReservas={setReservas} lancamentos={lancamentos} setLancamentos={setLancamentos} users={users} setUsers={setUsers} config={config} carregarIntervalo={carregarIntervalo}/>}
         {view==="pendencias"&&!isManager&&<PendenciasView userProfile={userProfile} reservas={reservas} lancamentos={lancamentos} config={config}/>}
         {view==="financeiro"&&isManager&&(despOk?<FinanceiroView reservas={reservas} lancamentos={lancamentos} despesas={despesas} setDespesas={setDespesas} lancamentosAll={lancamentos} setLancamentos={setLancamentos} config={config} carregarIntervalo={carregarIntervalo}/>:telaCarregando)}
